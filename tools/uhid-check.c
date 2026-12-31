@@ -2,7 +2,9 @@
 // Regression test exclusively for the diskless, networkless test-r1.sh VM.
 // No Bluetooth radio, controller, pairing or physical input path is exercised.
 #define _GNU_SOURCE
-#include <errno.h>
+#include <limits.h>
+#include <linux/netlink.h>
+#include <sys/socket.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/input.h>
@@ -102,10 +104,53 @@ static void wait_type(struct testdev *d, unsigned int type)
     fail("missing UHID notification", __LINE__);
 }
 
+// An evdev node and UHID_OPEN can both appear during hid_device_probe().
+// Until that probe returns, the HID input lock may still reject a report.
+// Subscribe before creating the device and wait for *its* kernel bind event
+// instead of delaying a fixed interval or replaying lost test reports.
+static int subscribe_bind(void)
+{
+    int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+                    NETLINK_KOBJECT_UEVENT);
+    CHECK(fd >= 0);
+    struct sockaddr_nl addr = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+    CHECK(bind(fd, (struct sockaddr *)&addr, sizeof addr) == 0);
+    return fd;
+}
+
+static void bound(int fd, const char *node)
+{
+    char path[PATH_MAX], resolved[PATH_MAX], match[PATH_MAX + 8];
+    const char *event = strrchr(node, '/');
+    CHECK(event != NULL);
+    int n = snprintf(path, sizeof path, "/sys/class/input%s/device/device", event);
+    CHECK(n > 0 && (size_t)n < sizeof path);
+    CHECK(realpath(path, resolved) != NULL);
+    const char *prefix = "/sys/devices/virtual/misc/uhid/";
+    CHECK(strncmp(resolved, prefix, strlen(prefix)) == 0);
+    n = snprintf(match, sizeof match, "bind@%s", resolved + 4);
+    CHECK(n > 0 && (size_t)n < sizeof match);
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    for (int i = 0; i < 128; i++) {
+        char msg[8192];
+        struct sockaddr_nl sender = {0};
+        socklen_t size = sizeof sender;
+        CHECK(poll(&p, 1, 3000) == 1 && (p.revents & POLLIN));
+        ssize_t got = recvfrom(fd, msg, sizeof msg, 0, (struct sockaddr *)&sender, &size);
+        CHECK(got > 0 && size == sizeof sender);
+        if (sender.nl_pid == 0 && got > n && !memcmp(msg, match, (size_t)n + 1)) {
+            close(fd);
+            return;
+        }
+    }
+    fail("no matching driver bind", __LINE__);
+}
+
 static void create(struct testdev *d)
 {
     char node[80];
     CHECK(!find_node(d->name, node, sizeof node));
+    int events = subscribe_bind();
     d->handle = open("/dev/uhid", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     CHECK(d->handle >= 0);
     struct uhid_event e = { .type = UHID_CREATE2 };
@@ -132,6 +177,7 @@ static void create(struct testdev *d)
     CHECK(ioctl(d->input, EVIOCGID, &id) == 0);
     CHECK(id.bustype == BUS_BLUETOOTH && id.vendor == req->vendor && id.product == req->product);
     wait_type(d, UHID_OPEN);
+    bound(events, node);
 }
 
 static void check_report(struct testdev *d, int down)

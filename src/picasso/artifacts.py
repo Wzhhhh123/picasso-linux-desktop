@@ -113,7 +113,56 @@ def retrieve(path, url, limit):
     except (OSError,HTTPException,Stop,ValueError):
         return False
 
-def ranged(path, url, size, *, chunk=2*1024*1024):
+CHUNK = 2*1024*1024
+
+class RangeCache:
+    """Keep complete HTTP ranges across interruptions, never signed URLs.
+    Each record has a local integrity check for resuming. Only the pinned
+    whole-file digest is trusted when moving the download into place.
+    """
+    def __init__(self, dest, expected, size, chunk=CHUNK):
+        require(len(expected)==64 and all(c in "0123456789abcdef" for c in expected),
+                "Invalid download digest")
+        require(0 < size <= 650_000_000 and 0 < chunk <= 8*1024*1024, "Invalid cache size")
+        self.dir = dest.parent / f".{expected}.{chunk}.parts"
+        self.chunk, self.size = chunk, size
+        self.dir.mkdir(mode=0o700,exist_ok=True)
+        require(self.dir.resolve()==self.dir.absolute() and not self.dir.is_symlink(),
+                "Use a regular local download cache")
+        self.saved = 0
+
+    def path(self, pos):
+        require(0<=pos<self.size and pos%self.chunk==0, "Invalid range offset")
+        return self.dir / f"{pos:09d}.part"
+
+    def read(self, pos):
+        p = self.path(pos)
+        n = min(self.chunk,self.size-pos)
+        if not p.is_file() or p.is_symlink() or p.stat().st_size!=n+32:
+            return None
+        b = p.read_bytes()
+        if len(b)==n+32 and hashlib.sha256(b[32:]).digest()==b[:32]:
+            self.saved += 1
+            return b[32:]
+        return None
+
+    def put(self,pos,data):
+        require(len(data)==min(self.chunk,self.size-pos), "Incomplete cached range")
+        atomic(self.path(pos),hashlib.sha256(data).digest()+data)
+        self.saved += 1
+
+    def discard(self):
+        for pos in range(0,self.size,self.chunk):
+            p = self.path(pos)
+            if p.is_file() and not p.is_symlink():
+                p.unlink(missing_ok=True)
+        try:
+            self.dir.rmdir()
+        except OSError:
+            pass  # Do not erase other contents.
+        self.saved = 0
+
+def ranged(path, url, size, *, chunk=CHUNK, cache=None):
     """Bounded requests for slow release/CDN links. Check each HTTP range.
     Caller still has to verify the final SHA-256 before installing the file.
     """
@@ -142,27 +191,54 @@ def ranged(path, url, size, *, chunk=2*1024*1024):
                 if attempt==2:raise
                 time.sleep(1+attempt)
     try:
-        direct,first=block(url,0)
+        if cache is not None:
+            require(cache.size==size and cache.chunk==chunk,"Download cache size mismatch")
+            cache.saved=0
+        total=0
         with path.open("wb") as out, ThreadPoolExecutor(max_workers=3) as pool:
-            out.write(first)
-            it=iter(range(chunk,size,chunk))
-            current={}
-            total=len(first)
-            while True:
-                while len(current)<3:
-                    off=next(it,None)
-                    if off is None:break
-                    current[pool.submit(block,direct,off)]=off
-                if not current:break
-                done,_=wait(current,return_when=FIRST_COMPLETED)
-                for fut in done:
-                    pos=current.pop(fut)
-                    _,data=fut.result()
-                    out.seek(pos)
-                    out.write(data)
-                    total+=len(data)
-                    if total//(20*1024*1024)!=(total-len(data))//(20*1024*1024) or total==size:
-                        print(f"  {total//1048576}/{size//1048576} MiB received",flush=True)
+            blocks=range(0,size,chunk)
+            if cache is None:
+                it=iter(blocks)
+            else:
+                pending=[]
+                for pos in blocks:
+                    b=cache.read(pos)
+                    if b is None:
+                        pending.append(pos)
+                    else:
+                        out.seek(pos)
+                        out.write(b)
+                        total+=len(b)
+                it=iter(pending)
+
+            def received(pos,data):
+                nonlocal total
+                if cache is not None:
+                    cache.put(pos,data)
+                out.seek(pos)
+                out.write(data)
+                total+=len(data)
+                if total//(20*1048576)!=(total-len(data))//(20*1048576) or total==size:
+                    print(f"  {total//1048576}/{size//1048576} MiB received",flush=True)
+
+            pos=next(it,None)
+            if total:
+                print(f"  {total//1048576} MiB recovered from local ranges",flush=True)
+            if pos is not None:
+                direct,first=block(url,pos)
+                received(pos,first)
+                current={}
+                while True:
+                    while len(current)<3:
+                        off=next(it,None)
+                        if off is None:break
+                        current[pool.submit(block,direct,off)]=off
+                    if not current:break
+                    done,_=wait(current,return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        pos=current.pop(fut)
+                        _,data=fut.result()
+                        received(pos,data)
         return total==size and path.stat().st_size==size
     except errors:
         # Fall back to ordinary curl or the next pinned URL, never to an
@@ -173,6 +249,7 @@ def ranged(path, url, size, *, chunk=2*1024*1024):
 def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
     path = Path(path)
     require(urlparse(url).scheme == "https", "Only HTTPS sources are accepted")
+    require(not path.is_symlink(), "Refusing a linked download file")
     if path.is_file() and not refresh:
         require(path.stat().st_size <= limit and (not expected or digest(path) == expected),
                 f"Unexpected cached file: {path.name}. Move it aside first.")
@@ -194,17 +271,32 @@ def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
             if os.environ.get("PICASSO_MIRROR") == "tuna":
                 candidates = [candidates[1],candidates[2],candidates[0]]
         size=LARGE_INPUTS.get(expected)
+        cache=None
+        def accept():
+            tmp.replace(path)
+            if cache is not None:
+                cache.discard()
+            return path
+
         if size:
             require(size<=limit, "File larger than download limit")
-            for site in candidates:
-                if ranged(tmp,site,size) and digest(tmp)==expected:
-                    tmp.replace(path)
-                    return path
-        else:
-            for site in candidates:
-                if retrieve(tmp,site,limit) and (not expected or digest(tmp)==expected):
-                    tmp.replace(path)
-                    return path
+            cache=RangeCache(path,expected,size)
+            for attempt in range(3):
+                for site in candidates:
+                    if ranged(tmp,site,size,cache=cache):
+                        if digest(tmp)==expected:
+                            return accept()
+                        # Never reuse ranges from an inconsistent whole file.
+                        cache.discard()
+                        cache=RangeCache(path,expected,size)
+                if not cache.saved:
+                    break
+                if attempt<2:
+                    print("  Range interrupted. Retrying missing data only.",flush=True)
+                    time.sleep(2+attempt)
+        for site in candidates:
+            if retrieve(tmp,site,limit) and (not expected or digest(tmp)==expected):
+                return accept()
         require(curl, "HTTPS download failed. Install curl for the fallback.")
         for site in candidates:
             headers = ["-H","Accept: application/octet-stream"] if site.startswith("https://api.github.com/") else []
@@ -213,8 +305,7 @@ def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
                                 "--max-filesize", str(limit), "-fsSL", "-o", str(tmp), site],
                                stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
             if r.returncode == 0 and 0 < tmp.stat().st_size <= limit and (not expected or digest(tmp) == expected):
-                tmp.replace(path)
-                return path
+                return accept()
         raise Stop(f"Download or checksum failed for {path.name}. Source: {url}")
     finally:
         tmp.unlink(missing_ok=True)

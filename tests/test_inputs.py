@@ -40,6 +40,71 @@ class Transfers(unittest.TestCase):
             with self.assertRaises(a.Stop):
                 a.SecureRedirect().redirect_request(None,None,302,"",{},"http://example.invalid/")
 
+    def test_resume_only_missing_or_damaged_blocks(self):
+        data=bytes(range(41))
+        calls=[]
+        class Local:
+            @property
+            def opener(self):return self
+            def open(self,request,timeout):
+                first,last=map(int,request.get_header("Range").removeprefix("bytes=").split("-"))
+                calls.append(first)
+                return Response(data[first:last+1],headers={"Content-Range":f"bytes {first}-{last}/41"})
+        with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader",Local()):
+            p=Path(d).resolve()/"file"
+            check=a.sha(data)
+            parts=a.RangeCache(p,check,len(data),chunk=7)
+            for x in (0,7,21,28,35):
+                parts.put(x,data[x:x+7])
+            parts.path(7).write_bytes(bytes(39))
+            parts.path(28).write_bytes(b"truncated")
+            with self.assertRaises(a.Stop):parts.path(-7)
+            with self.assertRaises(a.Stop):parts.put(14,b"short")
+            again=a.RangeCache(p,check,len(data),chunk=7)
+            self.assertTrue(a.ranged(p,"https://example.invalid/data",len(data),chunk=7,cache=again))
+            self.assertEqual(p.read_bytes(),data)
+            self.assertEqual(sorted(calls),[7,14,28])
+            calls.clear()
+            p.unlink()
+            self.assertTrue(a.ranged(p,"https://example.invalid/data",len(data),chunk=7,cache=again))
+            self.assertEqual(calls,[])
+            self.assertEqual(p.read_bytes(),data)
+            again.discard()
+            self.assertFalse(again.dir.exists())
+
+    def test_resume_retries_without_throwing_away_good_data(self):
+        content=b"x"*a.CHUNK+b"end"
+        expected=a.sha(content)
+        calls=[]
+        class Local:
+            @property
+            def opener(self):return self
+            def open(self,request,timeout):
+                start,last=map(int,request.get_header("Range").removeprefix("bytes=").split("-"))
+                calls.append(start)
+                if len(calls)==2:raise a.Stop("connection dropped")
+                return Response(content[start:last+1],headers={"Content-Range":f"bytes {start}-{last}/{len(content)}"})
+        with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader",Local()),\
+             patch.dict(a.LARGE_INPUTS,{expected:len(content)}),patch.object(a.time,"sleep"):
+            p=Path(d).resolve()/"asset"
+            self.assertEqual(a.fetch(p,"https://example.invalid/data",expected),p)
+            self.assertEqual(calls,[0,a.CHUNK,a.CHUNK])
+            self.assertEqual(p.read_bytes(),content)
+            self.assertEqual(list(p.parent.iterdir()),[p])
+
+    def test_locally_consistent_blocks_do_not_replace_whole_file_check(self):
+        data=b"verified"
+        check=a.sha(data)
+        with tempfile.TemporaryDirectory() as d,patch.dict(a.LARGE_INPUTS,{check:len(data)}),\
+             patch.object(a,"_downloader") as net,patch.object(a.shutil,"which",return_value=None):
+            p=Path(d).resolve()/"asset"
+            parts=a.RangeCache(p,check,len(data))
+            parts.put(0,b"invalid!")
+            net.opener.open.return_value=Response(b"invalid!",status=200)
+            with self.assertRaises(a.Stop):a.fetch(p,"https://example.invalid/data",check)
+            self.assertFalse(p.exists())
+            self.assertFalse(parts.path(0).exists())
+
     def test_bad_ranges_never_accepted(self):
         with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader") as net:
             p=Path(d)/"temp"

@@ -58,7 +58,9 @@ UHID OK: 32 mouse/keyboard cycles, 1024 input reports verified on evdev
 PASS: ARM64, 8 CPUs, UHID, HIDP, IPv6, loopback Dropbear, gzip, RCU
 ```
 
-上游引导代码在固定物理地址记录 RAM 日志，因此 QEMU 设备树在 `0xf3f00000` 预留 1 MiB。虚拟板没有 SM7250 的引脚寄存器，仅为 QEMU 跳过 `picasso_pinmux_init` 和 `tlmm_probe_addr`。**不得把这两个跳过项传到手机。** 这个测试没有加载 `board.dtb`，也无法覆盖实际 EFI 链、触摸、GPU、蓝牙、Wi-Fi、电源及真机勘误行为。
+上游引导代码在固定物理地址记录 RAM 日志，因此 QEMU 设备树在 `0xf3f00000` 预留 1 MiB。虚拟板没有 SM7250 的引脚寄存器，仅为 QEMU 跳过 `picasso_pinmux_init` 和 `tlmm_probe_addr`。**不得把这两个跳过项传到手机。** 虚拟键鼠测试等候匹配设备的内核 `bind` 通知后才检查输入。单独出现 evdev 节点或 `UHID_OPEN` 时，驱动初始化可能仍未返回。早期测试曾在快速启动时首个报告超时。本次修正不涉及实机蓝牙配置，也不能解释整机卡死。
+
+这个测试没有加载 `board.dtb`，也无法覆盖实际 EFI 链、触摸、GPU、蓝牙、Wi-Fi、电源及真机勘误行为。
 
 实验内核尚未在本项目的手机上试启动。请勿把 `Image` 或 `board.dtb` 单独交给 fastboot，也不要将原内核模块混装到新内核。公开安装器没有启用这个候选的选项。
 

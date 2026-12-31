@@ -23,6 +23,7 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 test "$(tr -d '\000' </sys/firmware/devicetree/base/model)" = linux,dummy-virt
 test ! -b /dev/sda && test ! -b /dev/vda || exit 1
+trap 'echo "FAIL: VM test did not complete"; poweroff -f' EXIT
 echo "BOOTED: $(uname -srmp)"
 test "$(uname -r)" = 7.3.5-picasso-r1
 test "$(uname -m)" = aarch64
@@ -56,6 +57,7 @@ done
 test "$(ls /run/ok*|wc -l)" = 8
 test "$(cat /sys/kernel/rcu_stall_count)" = 0
 kill "$server"
+trap - EXIT
 echo "PASS: ARM64, 8 CPUs, UHID, HIDP, IPv6, loopback Dropbear, gzip, RCU"
 poweroff -f
 CHECK
@@ -81,7 +83,7 @@ if ! timeout 240 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a76
     tail -20 vm/serial.log
     exit 1
 fi
-grep -E 'BOOTED:|PASS:|UHID OK:|self-test failed|Kernel panic|failed to execute' vm/serial.log || :
+grep -E 'BOOTED:|PASS:|FAIL:|UHID OK:|self-test failed|Kernel panic|failed to execute' vm/serial.log || :
 grep -q '^UHID OK:' vm/serial.log
 grep -q '^PASS:' vm/serial.log
 grep -q 'reboot: Power down' vm/serial.log
