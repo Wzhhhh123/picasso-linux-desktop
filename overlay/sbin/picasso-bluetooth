@@ -1,0 +1,83 @@
+#!/bin/sh
+# WCN3991. The kernel's first UART probe precedes the stock firmware mount.
+set -eu
+umask 077
+exec </dev/null >>/run/picasso-bt.log 2>&1
+[ ! -e /etc/picasso-bluetooth.disabled ] && [ ! -e /run/stopping ] || exit 0
+# Prefer BlueZ UHID for bonded mice and keyboards. Keep HIDP as an
+# administrator-selected fallback in /etc/bluetooth/input.conf.
+# A missing module must not block the other Bluetooth profiles.
+if [ "$(uname -r)" = 7.3.5-00001-gfdb38e3cdc12-dirty ] && [ ! -e /sys/module/uhid ]; then
+    /sbin/modprobe uhid || echo 'Optional UHID failed to load' >&2
+fi
+[ ! -c /dev/uhid ] || chmod 600 /dev/uhid
+if [ "$(uname -r)" = 7.3.5-00001-gfdb38e3cdc12-dirty ] && [ ! -e /sys/module/hidp ]; then
+    if ! /sbin/modprobe hidp; then echo 'HIDP profile failed to load' >&2; fi
+fi
+grep -qx 'PARTNAME=bluetooth' /sys/class/block/sde33/uevent
+test "$(cat /sys/class/block/sde33/ro)" = 1
+test "$(blkid -s TYPE -o value /dev/sde33)" = vfat
+mkdir -p /mnt/bt-fw /lib/firmware/qca
+if ! grep -q ' /mnt/bt-fw ' /proc/mounts; then
+    mount -t vfat -o ro,nodev,nosuid,noexec,umask=077 /dev/sde33 /mnt/bt-fw
+fi
+grep -q '^/dev/sde33 /mnt/bt-fw vfat ro,' /proc/mounts
+for name in crbtfw32.tlv crnv32.bin; do test -s "/mnt/bt-fw/image/$name"; done
+if ! grep -q ' /lib/firmware/qca ' /proc/mounts; then
+    test -z "$(ls -A /lib/firmware/qca)"
+    mount --bind /mnt/bt-fw/image /lib/firmware/qca
+fi
+grep -q '^/dev/sde33 /lib/firmware/qca vfat ro,' /proc/mounts
+if pidof bluetoothd >/dev/null; then exit 0; fi
+# Avoid bringing up the UART in parallel with the ADSP reset and registration.
+# The probe can finish downloading both files but never register an HCI index.
+# Retry the UART only if the index is missing, never reset an active controller.
+driver=/sys/bus/platform/drivers/qcom_geni_serial
+registered() {
+    timeout 3 btmgmt --index 0 info </dev/null 2>/dev/null | grep -q 'Primary controller'
+}
+if [ ! -e /run/bt-uart-ready ]; then
+    for n in $(seq 1 12); do
+        [ -e /run/adsp-ready ] && break
+        [ -e /etc/picasso-sensors.disabled ] && break
+        sleep 1
+    done
+    sleep 2
+fi
+ready=no
+for attempt in 1 2 3 4; do
+    [ ! -e /run/stopping ] || exit 0
+    if pidof bluetoothd >/dev/null; then exit 0; fi
+    if [ ! -e /run/bt-uart-ready ] || ! registered; then
+        test -L "$driver/894000.serial"
+        if [ -e /sys/class/bluetooth/hci0 ]; then
+            case "$(readlink -f /sys/class/bluetooth/hci0)" in */894000.serial/*) ;; *) exit 1 ;; esac
+        fi
+        echo "WCN3991 UART setup $attempt"
+        printf '%s' 894000.serial >"$driver/unbind"
+        sleep 1
+        printf '%s' 894000.serial >"$driver/bind"
+        sleep 3
+        if ! registered; then
+            echo 'Controller not registered, retrying'
+            sleep 2
+            continue
+        fi
+        touch /run/bt-uart-ready
+    fi
+    if /usr/local/sbin/picasso-bt-address --apply; then
+        touch /run/bt-address-ready
+        ready=yes
+        break
+    fi
+    sleep 2
+done
+test "$ready" = yes
+test -e /run/bt-address-ready
+[ ! -e /run/stopping ] || exit 0
+if [ -x /usr/local/sbin/picasso-stability ]; then
+    /usr/local/sbin/picasso-stability bluetooth || :
+fi
+# Use BlueZ's normal policy and GNOME's pairing agent. No permanent discoverability.
+umask 022
+exec /usr/lib/bluetooth/bluetoothd -n

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Administrator Terminal
+Name[zh_CN]=管理员终端
+Comment=Open a root login shell after confirming the local user password
+Comment[zh_CN]=输入 picasso 密码打开 root 终端，输入 exit 退出
+Exec=/usr/bin/kgx --title=root -- /usr/bin/sudo -k -i
+Icon=org.gnome.Console
+Terminal=false
+OnlyShowIn=GNOME;
+Categories=System;TerminalEmulator;
+Keywords=sudo;root;admin;
+Keywords[zh_CN]=sudo;su;root;管理员;终端;密码;

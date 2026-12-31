@@ -1,0 +1,36 @@
+#!/bin/sh
+# Leave the ACM IN endpoint quiet if there is no reader on the PC.
+# One empty line (classic kit) or PICASSO-STATUS requests a report.
+# All actual commands are authenticated by loopback Dropbear.
+umask 077
+exec </dev/null >>/run/serial.log 2>&1
+report() {
+    echo 'Redmi K30 5G / picasso RAM Linux'
+    echo 'Active root: PICASSO_LINUX / persistent ext4'
+    uname -r
+    cat /run/host.pub 2>/dev/null
+    if [ -s /run/dropbear-local.pid ] && [ -s /run/dropbear-usb.pid ]; then
+        echo 'SSH running'
+    else
+        echo 'SSH pending'
+    fi
+    echo
+}
+serve_port() {
+    /bin/busybox stty raw -echo -ixon -ixoff -opost || return
+    while IFS= read -r -n 32 request; do
+        case "$request" in
+            ''|PICASSO-STATUS) report || return ;;
+            PICASSO-SSH)
+                echo BEGIN-SSH || return
+                /bin/busybox nc 127.0.0.1 22
+                return ;;
+        esac
+    done
+}
+while [ ! -e /run/stopping ]; do
+    if [ -c /dev/ttyGS0 ]; then
+        serve_port <>/dev/ttyGS0 >&0 2>/dev/null
+    fi
+    sleep 1
+done

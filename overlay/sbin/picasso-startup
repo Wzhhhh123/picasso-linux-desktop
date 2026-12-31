@@ -1,0 +1,62 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin
+umask 022
+mount -t tmpfs -o mode=755,nosuid,nodev,size=384m tmpfs /run
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=1024m tmpfs /tmp
+exec </dev/null >/run/startup.log 2>&1
+hostname picasso
+ip link set lo up
+mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/lock /run/openrc /run/dbus /run/udev
+mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup
+mount -t securityfs -o nosuid,nodev,noexec securityfs /sys/kernel/security || true
+mount -t tmpfs -o nosuid,nodev,mode=755,size=32m tmpfs /var/log
+mkdir -p /var/log/gdm /var/log/xdm /run/gdm /var/lib/gdm /run/NetworkManager
+chown gdm:gdm /run/gdm /var/lib/gdm /var/log/gdm
+chmod 750 /run/gdm /var/lib/gdm /var/log/gdm
+chmod 1777 /tmp
+for rtc in /sys/class/rtc/rtc*; do
+    if grep -qs '^rtc-pm8xxx' "$rtc/name"; then
+        ticks=$(cat "$rtc/since_epoch" 2>/dev/null)
+        if [ -n "$ticks" ]; then
+            seconds=$((ticks+$(cat /etc/picasso-rtc)))
+            if [ "$seconds" -gt 1767225600 ] && [ "$seconds" -lt 2147483647 ]; then
+                /bin/busybox date -u -s "@$seconds"
+            fi
+        fi
+    fi
+done
+mkdir -p /run/user /run/sshd
+/bin/busybox syslogd -s 2048 -b 1 -O /var/log/messages || true
+dbus-uuidgen --ensure=/etc/machine-id
+udevd --daemon
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle --timeout=4
+dbus-daemon --system --fork
+for f in /dev/dri/card* /dev/dri/renderD*; do
+    [ -c "$f" ] || continue
+    case "$f" in */card*) chgrp video "$f";; *) chgrp render "$f";; esac
+    chmod 660 "$f"
+done
+chown 1000:1000 /sys/class/backlight/backlight/brightness || true
+echo 1050 >/sys/class/backlight/backlight/brightness || true
+umask 077
+if [ ! -s /etc/dropbear/host ]; then
+    dropbearkey -t ed25519 -f /etc/dropbear/host >/dev/null
+fi
+dropbearkey -y -f /etc/dropbear/host | grep '^ssh-ed25519 ' >/run/host.pub
+echo 'Starting USB'
+/usr/local/sbin/picasso-usb
+if [ -x /usr/local/sbin/picasso-usb-link ] && [ ! -e /etc/picasso-usb-keepalive.disabled ]; then
+    /usr/local/sbin/picasso-usb-link keep &
+fi
+if [ -e /sys/block/zram0/disksize ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ]; then
+    echo 2147483648 >/sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 100 /dev/zram0
+fi
+if [ -x /usr/local/sbin/picasso-stability ]; then
+    /usr/local/sbin/picasso-stability boot || echo 'Compatibility settings incomplete'
+fi
+if [ -x /usr/local/sbin/picasso-openssh ]; then
+    /usr/local/sbin/picasso-openssh boot || echo 'Check OpenSSH with rc-service sshd status'
+fi
+echo 'Startup finished'

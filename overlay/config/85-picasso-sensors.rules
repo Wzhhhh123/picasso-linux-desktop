@@ -1,0 +1,3 @@
+# SM7250 / Redmi K30 5G. SSC returns phone coordinates, the proxy expects
+# gravity along the display axes. Invert both in-plane axes, retain face-up Z.
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel", ENV{ACCEL_MOUNT_MATRIX}="-1,0,0;0,-1,0;0,0,1"

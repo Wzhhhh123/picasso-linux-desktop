@@ -1,0 +1,2 @@
+Defaults:picasso timestamp_timeout=3
+picasso ALL=(ALL:ALL) ALL

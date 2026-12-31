@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+touch /run/x11-active
+trap 'rm -f /run/x11-active' EXIT
+cd /
+export HOME="$(awk -F: '$1=="picasso"{print $6}' /etc/passwd)"
+test -d "$HOME"
+export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"
+umask 077
+mkdir -p /run/user/1000 /tmp/.X11-unix
+chmod 755 /run/user
+chmod 700 /run/user/1000
+chmod 1777 /tmp /tmp/.X11-unix
+chown 1000:1000 /run/user/1000
+su picasso -c 'touch "$HOME/.Xauthority"; xauth -f "$HOME/.Xauthority" add :0 . "$(head -c 16 /dev/urandom | xxd -p)"'
+touchdev=/dev/input/event3
+for p in /sys/class/input/event*; do
+    case "$(cat "$p/device/name")" in
+        *NVTCapacitive*|*Novatek*) touchdev="/dev/input/$(basename "$p")" ;;
+        *pwrkey*) keydev="/dev/input/$(basename "$p")"; chgrp 1000 "$keydev"; chmod g+r "$keydev";;
+    esac
+done
+card=$(ls /dev/dri/card* | head -1)
+rm -f /run/picasso-gpu
+for mode in gpu fb; do
+    if [ "$mode" = gpu ] && [ ! -e /run/picasso-render ]; then continue; fi
+    sed -e "s|@TOUCH@|$touchdev|" -e "s|@CARD@|$card|" "/etc/X11/picasso-$mode.in" >/etc/X11/xorg.conf
+    /usr/libexec/Xorg :0 vt1 -noreset -nolisten tcp -auth "$XAUTHORITY" -dpi 216 -config /etc/X11/xorg.conf >"/run/xorg-$mode.log" 2>&1 &
+    xpid=$!
+    for i in $(seq 1 60); do
+        kill -0 "$xpid" 2>/dev/null || break
+        if xprop -root >/dev/null 2>&1; then
+            if [ "$mode" = gpu ] && glxinfo -B 2>/dev/null | grep -q FD620; then touch /run/picasso-gpu; chmod 644 /run/picasso-gpu; fi
+            /bin/busybox su -s /bin/sh picasso -c "exec dbus-run-session -- /usr/bin/picasso-session"
+            kill "$xpid" 2>/dev/null || true
+            exit 0
+        fi
+        sleep 0.25
+    done
+    kill "$xpid" 2>/dev/null || true
+    sleep 2
+done
+sleep 4
+exit 1

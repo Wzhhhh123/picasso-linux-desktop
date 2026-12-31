@@ -1,0 +1,6 @@
+#!/bin/sh
+# Only Firefox runs Mesa in software. GNOME still uses the real Adreno GPU.
+export LIBGL_ALWAYS_SOFTWARE=1
+export MOZ_ENABLE_WAYLAND=1
+export MOZ_USE_XINPUT2=1
+exec /usr/lib/firefox-esr/firefox-esr "$@"

@@ -1,0 +1,11 @@
+::sysinit:/usr/local/sbin/picasso-startup
+::respawn:/usr/local/sbin/picasso-sshd usb
+::respawn:/usr/local/sbin/picasso-sshd local
+::respawn:/usr/local/sbin/picasso-serial
+::respawn:/usr/local/sbin/picasso-control
+::respawn:/usr/local/sbin/picasso-network
+::respawn:/usr/local/sbin/picasso-powerkey
+::respawn:/usr/local/sbin/picasso-display
+::once:/usr/local/sbin/picasso-radio
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/local/sbin/picasso-shutdown

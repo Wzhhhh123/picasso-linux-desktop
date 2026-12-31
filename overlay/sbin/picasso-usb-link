@@ -1,0 +1,56 @@
+#!/bin/sh
+# Keep the paired Windows USB NCM link active. No DNS, Wi-Fi or LAN traffic.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+[ "$(id -u)" = 0 ]
+[ -f /etc/picasso-root ]
+g=/sys/kernel/config/usb_gadget/picasso
+udc=/sys/class/udc/a600000.usb
+[ "$(cat "$g/UDC")" = a600000.usb ]
+[ "$(cat "$g/functions/ncm.usb0/host_addr")" = 02:00:00:00:00:01 ]
+[ "$(cat /run/interface)" = usb0 ]
+case "${1:-}" in
+  reset)
+    # An explicit local or wireless recovery only. Leave a working SSH link in peace.
+    if [ -n "${SSH_CONNECTION:-}" ] && [ "${SSH_CONNECTION##* }" != 2222 ]; then
+        echo 'Use a local terminal or the Wi-Fi SSH session.' >&2; exit 2
+    fi
+    if ss -Htn state established |grep -qE 'usb0|127.0.0.1:22 |169.254.72.50:22 |10.77.71.2:22 '; then
+        echo 'A USB SSH connection is open. Close it first.' >&2; exit 3
+    fi
+    echo disconnect >"$udc/soft_connect"
+    sleep 5
+    echo connect >"$udc/soft_connect"
+    for i in $(seq 1 20); do
+        if [ "$(cat "$udc/state")" = configured ] &&
+           [ "$(cat /sys/class/net/usb0/carrier 2>/dev/null)" = 1 ]; then
+            echo 'USB configured. NCM carrier is up.'
+            exit 0
+        fi
+        sleep 1
+    done
+    echo 'No NCM carrier after 20 s. Check the cable and USB driver.' >&2
+    exit 4
+    ;;
+  keep)
+    exec </dev/null >/dev/null 2>&1
+    exec 9>/run/picasso-usb-link.lock
+    flock -n 9 || exit 0
+    echo "$$" >/run/picasso-usb-link.pid
+    trap 'rm -f /run/picasso-usb-link.pid' EXIT
+    while [ ! -e /run/stopping ] && [ ! -e /etc/picasso-usb-keepalive.disabled ]; do
+        sleep 5
+        read -r state <"$udc/state" || continue
+        [ "$state" = configured ] || continue
+        read -r carrier </sys/class/net/usb0/carrier || continue
+        [ "$carrier" = 1 ] || continue
+        peer=$(ip -6 neigh show dev usb0 2>/dev/null |
+            awk '$1 ~ /^fe80:[0-9a-f:]+$/ && $2=="lladdr" && $3=="02:00:00:00:00:01" &&
+                 $NF ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ {print $1; exit}')
+        [ -n "$peer" ] || continue
+        ping6 -n -I usb0 -s 8 -c 1 -W 1 "$peer" || :
+    done
+    ;;
+  *) echo "usage: $0 keep|reset" >&2; exit 2 ;;
+esac

@@ -1,0 +1,32 @@
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -746,16 +746,11 @@
+ 		data->clients[i] = create_clients_hash_table ();
+ 
+ 	data->connection = g_object_ref (connection);
+-}
+-
+-static void
+-name_acquired_handler (GDBusConnection *connection,
+-		       const gchar     *name,
+-		       gpointer         user_data)
+-{
+-	SensorData *data = user_data;
+-	guint i;
+ 
++	/* libssc runs a nested main context while discovering the sensors.
++	 * Finish opening them before g_bus_own_name requests the public name.
++	 * Otherwise Mutter can cache HasAccelerometer=false, or claim the
++	 * sensor with no driver object to put into polling mode. */
+ 	if (!find_sensors (data->client, data))
+ 		goto bail;
+ 
+@@ -816,7 +811,7 @@
+ 					SENSOR_PROXY_DBUS_NAME,
+ 					flags,
+ 					bus_acquired_handler,
+-					name_acquired_handler,
++					NULL,
+ 					name_lost_handler,
+ 					data,
+ 					NULL);

@@ -1,0 +1,29 @@
+[Desktop Entry]
+Type=Application
+Name=Codex
+Name[zh_CN]=Codex
+GenericName=OpenAI coding assistant
+GenericName[zh_CN]=OpenAI 编程助手
+Comment=Open Codex and work on local projects
+Comment[zh_CN]=启动 OpenAI 官方桌面应用，处理本地代码和项目
+Exec=/usr/local/bin/codex-desktop %u
+TryExec=/usr/local/bin/codex-desktop
+Icon=picasso-codex
+Terminal=false
+StartupNotify=true
+StartupWMClass=chatgpt
+Categories=Development;
+Keywords=ChatGPT;OpenAI;Codex;AI;Code;
+Keywords[zh_CN]=ChatGPT;OpenAI;Codex;AI;编程;代码;开发;
+MimeType=x-scheme-handler/codex;
+Actions=Projects;Terminal;
+
+[Desktop Action Projects]
+Name=Open projects
+Name[zh_CN]=打开项目文件夹
+Exec=/usr/local/bin/codex-projects
+
+[Desktop Action Terminal]
+Name=Codex terminal
+Name[zh_CN]=Codex 命令行
+Exec=/usr/local/bin/codex-terminal

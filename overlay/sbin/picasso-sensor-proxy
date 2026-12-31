@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+umask 077
+exec </dev/null >>/run/picasso-orientation.log 2>&1
+[ ! -e /etc/picasso-sensors.disabled ] || exit 0
+for n in $(seq 1 120); do
+    [ ! -e /run/stopping ] || exit 0
+    if [ -e /run/adsp-ready ] && [ -c /dev/fastrpc-adsp ] &&
+       qrtr-lookup | awk '$1==400 {found=1} END {exit !found}'; then break; fi
+    sleep 0.25
+done
+test -e /run/adsp-ready
+udevadm settle --timeout=5 || true
+udevadm info -q property -n /dev/fastrpc-adsp | grep -q '^IIO_SENSOR_PROXY_TYPE=.*ssc-accel'
+udevadm info -q property -n /dev/fastrpc-adsp | grep -q '^ACCEL_MOUNT_MATRIX='
+# Allow the SSC registry to finish loading, with bounded retries if it is late.
+sleep 2
+for attempt in 1 2 3; do
+    [ ! -e /run/stopping ] || exit 0
+    kill -0 "$(cat /run/hexagonrpcd.pid)" || exit 1
+    /usr/local/sbin/picasso-iio-proxy &
+    proxy=$!
+    echo "$proxy" >/run/picasso-iio.pid
+    for n in $(seq 1 40); do
+        kill -0 "$proxy" 2>/dev/null || break
+        if gdbus call -y -d net.hadess.SensorProxy -o /net/hadess/SensorProxy -m org.freedesktop.DBus.Properties.Get net.hadess.SensorProxy HasAccelerometer 2>/dev/null | grep -q true; then
+            echo 'GNOME accelerometer ready'
+            wait "$proxy" || :
+            break
+        fi
+        sleep 0.25
+    done
+    if kill -0 "$proxy" 2>/dev/null; then kill "$proxy"; wait "$proxy" || :; fi
+    sleep 2
+done

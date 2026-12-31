@@ -1,0 +1,41 @@
+#!/bin/sh
+exec </dev/null >/run/shutdown.log 2>&1
+touch /run/stopping
+if [ -e /run/user/1000/wayland-0 ]; then
+    timeout 5 loginctl terminate-user picasso 2>/dev/null || true
+fi
+killall gdm NetworkManager wpa_supplicant udhcpc picasso-shell Xorg bluetoothd 2>/dev/null || true
+if [ -f /run/picasso-iio.pid ]; then
+    p=$(cat /run/picasso-iio.pid)
+    if [ "$(readlink /proc/"$p"/exe)" = /usr/local/sbin/picasso-iio-proxy ]; then kill "$p" || :; fi
+fi
+sleep 1
+# The RPC supervisor normally stops the ADSP when hexagonrpcd exits.
+killall hexagonrpcd 2>/dev/null || true
+sleep 1
+for f in /sys/class/remoteproc/remoteproc*; do
+    case "$(cat "$f/name" 2>/dev/null)" in
+        adsp|modem) if [ "$(cat "$f/state")" = running ]; then echo stop >"$f/state" || true; fi ;;
+    esac
+done
+killall rmtfs tqftpserv pd-mapper 2>/dev/null || true
+sync
+sleep 1
+# BusyBox runs shutdown actions before it terminates the remaining processes.
+# Let the GNOME session, colord database and user's open files close before
+# requesting a read-only root. Only PID 1's actual shutdown path runs this.
+if [ "$PPID" = 1 ] && grep -q '^/dev/sda34 / ext4 rw,' /proc/mounts; then
+    pkill -TERM -u 1000 2>/dev/null || :
+    killall colord 2>/dev/null || :
+    for n in 1 2 3 4 5 6 7 8; do
+        pgrep -u 1000 >/dev/null || break
+        sleep 0.5
+    done
+fi
+umount /lib/firmware/qca /mnt/bt-fw /mnt/modem-fw /mnt/dsp-fw 2>/dev/null || true
+sync
+/bin/busybox mount -o remount,ro /dev/sda34 / || true
+sync
+if [ -e /run/request-bootloader ] && grep -q '^/dev/sda34 / ext4 ro,' /proc/mounts; then
+    exec /usr/local/sbin/picasso-bootloader
+fi

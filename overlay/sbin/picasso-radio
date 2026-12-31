@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin
+umask 077
+exec </dev/null >/run/radio.log 2>&1
+if [ -e /etc/picasso-radio.disabled ]; then echo 'Radio disabled by administrator'; exit 0; fi
+/usr/local/sbin/picasso-modem-prepare
+# The sensor RPC needs PD mapping, but it need not wait for Wi-Fi DHCP.
+# The controller address requires the modem DMS service.
+rc=0
+/usr/local/sbin/picasso-modem-start || rc=$?
+if [ "$rc" = 0 ]; then echo 'Wi-Fi device ready for NetworkManager'; else echo "Modem init status $rc"; fi
+[ ! -e /run/stopping ] || exit 0
+if [ -x /usr/local/sbin/picasso-bluetooth ]; then /usr/local/sbin/picasso-bluetooth & fi
+if [ -x /usr/local/sbin/picasso-sensors ] && [ -x /usr/local/sbin/picasso-sensor-proxy ]; then
+    /usr/local/sbin/picasso-sensors &
+    /usr/local/sbin/picasso-sensor-proxy &
+fi
+# The user-only GNOME profile sometimes misses the first scan. Retry just
+# once, only on initial supplicant availability. Never change permissions,
+# activate another profile or override an explicit disconnect.
+retry_saved_wifi() {
+    export LC_ALL=C
+    sleep 40
+    test -r /etc/ssh/picasso-wifi && test ! -e /etc/ssh/picasso-disabled || return 0
+    test ! -e /etc/picasso-wifi-retry.disabled && test ! -e /run/stopping || return 0
+    read -r profile peer </etc/ssh/picasso-wifi || return 0
+    test "$(nmcli -w 3 -g connection.autoconnect con show uuid "$profile")" = yes || return 0
+    test "$(nmcli -w 3 -g GENERAL.AUTOCONNECT dev show wlan0)" = yes || return 0
+    ssid=$(nmcli -w 3 -t --escape no -g 802-11-wireless.ssid con show uuid "$profile") || return 0
+    test -n "$ssid" && test "$(printf '%s\n' "$ssid" | wc -l)" = 1 || return 0
+    nmcli -w 3 -t --escape no -g SSID device wifi list ifname wlan0 --rescan no |
+        grep -Fxq -- "$ssid" || return 0
+    case "$(nmcli -w 3 -g GENERAL.STATE dev show wlan0)" in '30 '*) ;; *) return 0 ;; esac
+    case "$(nmcli -w 3 -g GENERAL.REASON dev show wlan0)" in '42 '*) ;; *) return 0 ;; esac
+    test ! -e /run/stopping || return 0
+    nmcli -w 16 con up uuid "$profile" ifname wlan0 || :
+}
+if [ "$rc" = 0 ] && [ -r /etc/ssh/picasso-wifi ]; then
+    retry_saved_wifi >/dev/null 2>&1 &
+fi
+exit "$rc"

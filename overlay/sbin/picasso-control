@@ -1,0 +1,15 @@
+#!/bin/sh
+# One-way desktop request channel. No shell arguments are interpreted.
+umask 077
+f=/run/picasso-power
+if [ ! -p "$f" ]; then mkfifo "$f" || exit 1; fi
+chown root:picasso "$f"
+chmod 620 "$f"
+while :; do
+    if IFS= read -r word <"$f"; then
+        case "$word" in
+            reboot) sync; /sbin/reboot ;;
+            poweroff) sync; /sbin/poweroff ;;
+        esac
+    fi
+done

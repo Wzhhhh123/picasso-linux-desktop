@@ -1,0 +1,75 @@
+#!/bin/sh
+# SM7250, stock picasso logical partitions. Only the already calibrated
+# registry and sensor descriptors are staged. Never run Android executables.
+set -eu
+umask 077
+grep -Eq '^picasso-ufs-[0-9a-f-]{36}$' /etc/picasso-root
+grep -q '^tmpfs /run tmpfs ' /proc/mounts
+root=/run/hexagonrpcd
+if [ -e "$root/.ready" ]; then exit 0; fi
+for pair in sda33:super sda23:persist; do
+    b=${pair%:*}
+    grep -qx "PARTNAME=${pair#*:}" /sys/class/block/"$b"/uevent
+    test "$(cat /sys/class/block/"$b"/ro)" = 1
+done
+# Parse and verify the handset's LP geometry and metadata before loop setup.
+layout=$(/usr/local/sbin/picasso-lp)
+set -- $layout
+test "$#" = 4
+test "$(cat /sys/devices/soc0/machine)" = SM7250
+test "$(cat /sys/devices/soc0/soc_id)" = 400
+base=$(mktemp -d /run/stock-sensors-XXXXXXXX)
+cleanup() {
+    for part in persist odm vendor; do
+        if grep -q " $base/$part " /proc/mounts; then umount "$base/$part" || :; fi
+        rmdir "$base/$part" 2>/dev/null || :
+    done
+    rmdir "$base" 2>/dev/null || :
+}
+trap cleanup EXIT
+mkdir "$base/vendor" "$base/odm" "$base/persist"
+slice() {
+    dev=$(losetup -r --find --show --offset "$(($2*512))" --sizelimit "$(($3*512))" /dev/sda33)
+    if [ "$(blockdev --getro "$dev")" != 1 ] ||
+       [ "$(blkid -s LABEL -o value "$dev")" != "$1" ] ||
+       ! mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$dev" "$base/$1"; then
+        losetup -d "$dev"
+        exit 1
+    fi
+    # Autoclear on final umount.
+    losetup -d "$dev"
+}
+slice vendor "$1" "$2"
+slice odm "$3" "$4"
+mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/sda23 "$base/persist"
+vendor=$base/vendor/etc/sensors
+reg=$base/persist/sensors/registry/registry
+test -s "$vendor/config/sm7250_bmi26x_0.json"
+test -s "$reg/bmi26x_0_platform.orient"
+test -s "$reg/bmi26x_0_platform.accel.fac_cal.bias"
+test -s "$vendor/sns_reg_config"
+test ! -L "$vendor/sns_reg_config"
+install -d -m 750 -g fastrpc "$root" "$root/sensors" "$root/sensors/config" "$root/socinfo" "$root/dsp"
+install -d -m 700 -o fastrpc -g fastrpc "$root/sensors/registry"
+copy_regular() {
+    for f in "$1"/*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        cp -- "$f" "$2/"
+    done
+}
+copy_regular "$vendor/config" "$root/sensors/config"
+if [ -d "$base/odm/etc/sensors/config" ]; then copy_regular "$base/odm/etc/sensors/config" "$root/sensors/config"; fi
+copy_regular "$reg" "$root/sensors/registry"
+install -m 640 -g fastrpc "$vendor/sns_reg_config" "$root/sensors/sns_reg.conf"
+for item in soc_id revision hw_platform platform_subtype platform_subtype_id platform_version; do
+    if [ -r "/sys/devices/soc0/$item" ]; then cat "/sys/devices/soc0/$item" > "$root/socinfo/$item"; fi
+done
+# Mainline socinfo lacks hw_platform. The stock Xiaomi JSON accepts PICASSO.
+if [ ! -s "$root/socinfo/hw_platform" ]; then echo PICASSO > "$root/socinfo/hw_platform"; fi
+if [ -d /mnt/dsp-fw/adsp ]; then ln -sfn /mnt/dsp-fw/adsp "$root/dsp/adsp"; fi
+chgrp fastrpc "$root/sensors/config"/* "$root/socinfo"/*
+chmod 640 "$root/sensors/config"/* "$root/socinfo"/*
+chown fastrpc:fastrpc "$root/sensors/registry"/*
+chmod 600 "$root/sensors/registry"/*
+touch "$root/.ready"
+echo "Stock sensor registry in tmpfs, $(ls -1 "$root/sensors/registry" | wc -l) files"

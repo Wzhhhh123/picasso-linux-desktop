@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Picasso rotation helper
+Name[zh_CN]=外接键鼠时的自动旋转
+Exec=/usr/local/bin/picasso-rotation --watch
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true

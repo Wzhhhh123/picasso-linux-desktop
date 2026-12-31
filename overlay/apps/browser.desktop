@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=System Web Browser
+Name[zh_CN]=系统浏览器
+Type=Application
+NoDisplay=true
+Terminal=false
+Exec=/usr/local/bin/xdg-open %u
+TryExec=/usr/local/bin/xdg-open
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+Categories=Network;WebBrowser;

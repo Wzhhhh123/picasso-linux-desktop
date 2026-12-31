@@ -1,0 +1,39 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 022
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm /sys/kernel/config
+mount -t devpts -o mode=0620,gid=5,ptmxmode=0666 devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t configfs configfs /sys/kernel/config
+exec </dev/null >/run/startup.log 2>&1
+hostname picasso
+. /storage.sh
+for n in $(seq 1 100); do
+    [ -b /dev/sda34 ] && [ -b /dev/sde55 ] && [ -b /dev/sdf5 ] && break
+    sleep 0.2
+done
+# Complete the RO sweep before any installer service or root handoff.
+if protect_all && [ -x /mount-system ] && /mount-system; then
+    echo 'picasso: verified UFS root' >/dev/kmsg
+    cd /mnt
+    exec </dev/null >/dev/null 2>&1
+    mount -n -o move /sys /mnt/sys &&
+    mount -n -o move /proc /mnt/proc &&
+    mount -n -o move /dev /mnt/dev &&
+    exec /sbin/switch_root /mnt /sbin/init
+    [ -e /dev/null ] || mount -o move /mnt/dev /dev
+    [ -e /proc/self/status ] || mount -o move /mnt/proc /proc
+    [ -e /sys/class ] || mount -o move /mnt/sys /sys
+    cd /
+    umount /mnt || true
+    protect_all
+    exec </dev/null >>/run/startup.log 2>&1
+fi
+umask 077
+ip link set lo up
+touch /run/picasso-ram-only
+/usb.sh
+exec /sbin/init

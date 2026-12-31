@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ -S /run/wpa_supplicant/wlan0 ]; then
+    exec env GTK_IM_MODULE=gtk-im-context-simple picasso-wifi
+fi
+exec env XDG_CURRENT_DESKTOP=GNOME gnome-control-center wifi

@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""Restore automatic rotation on the K30 when GNOME leaves touch mode.
+
+Only the active, regular GNOME user may claim the accelerometer. Never change
+the mode, scale, position or layout of another display. A manual change sticks
+until the handset is turned again.
+"""
+import os,sys,signal,subprocess
+import dbus,dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib,Gio
+
+DISPLAY='org.gnome.Mutter.DisplayConfig'
+SENSOR='net.hadess.SensorProxy'
+PROPS='org.freedesktop.DBus.Properties'
+SERVICE='org.picasso.Rotation'
+MAP={'normal':0, 'left-up':1, 'bottom-up':2, 'right-up':3}
+SCHEMA='org.gnome.settings-daemon.peripherals.touchscreen'
+KEY='orientation-lock'
+
+def choose(orientation,tilt,managed,locked):
+    if managed or locked or tilt in ('face-up','face-down','undefined'):
+        return None
+    return MAP.get(orientation)
+
+def configure(bus,transform,verify=False):
+    dp=bus.get_object(DISPLAY,'/org/gnome/Mutter/DisplayConfig')
+    interface=dbus.Interface(dp,DISPLAY)
+    serial,monitors,logical,options=interface.GetCurrentState(timeout=3)
+    if len(monitors)!=1 or len(logical)!=1:return 'multiple-displays'
+    spec,modes,props=monitors[0]
+    connector=spec[0]
+    if connector!='DSI-1' or not props.get('is-builtin',False):return 'external'
+    group=logical[0]
+    if len(group[5])!=1 or group[5][0][0]!=connector:return 'mirrored'
+    cur=next((m for m in modes if m[-1].get('is-current')),None)
+    if not cur or (cur[1],cur[2])!=(1080,2400):return 'mode'
+    if not verify and int(group[3])==transform:return 'unchanged'
+    if transform not in (0,1,2,3):raise ValueError('transform')
+    empty=dbus.Dictionary({},signature='sv')
+    monitors=[(connector,cur[0],empty)]
+    config=[(group[0],group[1],group[2],dbus.UInt32(transform),group[4],monitors)]
+    # 0 checks a configuration, 1 applies it temporarily. No persistent changes.
+    interface.ApplyMonitorsConfig(serial,dbus.UInt32(0 if verify else 1),config,empty,timeout=4)
+    return 'verified' if verify else 'applied'
+
+class Rotation(dbus.service.Object):
+    def __init__(self,bus,system,settings):
+        super().__init__(bus,'/org/picasso/Rotation')
+        self.bus,self.system,self.settings=bus,system,settings
+        self.claimed=False
+        self.previous=None
+        self.event=0
+        self.state=''
+        self.loop=GLib.MainLoop()
+        self.bus.add_signal_receiver(self.changed,signal_name='PropertiesChanged',dbus_interface=PROPS,
+                   bus_name=DISPLAY,path='/org/gnome/Mutter/DisplayConfig')
+        self.system.add_signal_receiver(self.changed,signal_name='PropertiesChanged',dbus_interface=PROPS,
+                   bus_name=SENSOR,path='/net/hadess/SensorProxy')
+        self.system.add_signal_receiver(self.owner,signal_name='NameOwnerChanged',
+                   dbus_interface='org.freedesktop.DBus',arg0=SENSOR)
+        self.bus.add_signal_receiver(self.owner,signal_name='NameOwnerChanged',
+                   dbus_interface='org.freedesktop.DBus',arg0=DISPLAY)
+        settings.connect('changed::'+KEY,lambda *_: self.schedule(180))
+        self.schedule(1000)
+        GLib.timeout_add_seconds(25,self.retry)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGTERM,self.stop)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGINT,self.stop)
+    @dbus.service.method(SERVICE,in_signature='',out_signature='s')
+    def GetState(self):
+        return self.state
+    def note(self,state):
+        if self.state!=state:
+            print('picasso-rotation',state,flush=True)
+            self.state=state
+    def owner(self,name,old,new):
+        if name==SENSOR:self.claimed=False
+        self.previous=None
+        self.schedule(1400)
+    def changed(self,iface,props,invalid):
+        relevant=('HasAccelerometer','AccelerometerOrientation','AccelerometerTilt','PanelOrientationManaged')
+        if any(k in props or k in invalid for k in relevant):self.schedule(470)
+    def schedule(self,ms):
+        if self.event:GLib.source_remove(self.event)
+        self.event=GLib.timeout_add(ms,self.refresh)
+    def retry(self):
+        if not self.event and self.state.startswith('waiting'):self.schedule(100)
+        return True
+    def release(self):
+        if self.claimed:
+            try:
+                p=self.system.get_object(SENSOR,'/net/hadess/SensorProxy')
+                dbus.Interface(p,SENSOR).ReleaseAccelerometer(timeout=2)
+            except dbus.DBusException:pass
+        self.claimed=False
+        self.previous=None
+    def refresh(self):
+        self.event=0
+        try:
+            if not self.bus.name_has_owner(DISPLAY) or not self.system.name_has_owner(SENSOR):
+                self.release()
+                self.note('waiting for services')
+                return False
+            d=self.bus.get_object(DISPLAY,'/org/gnome/Mutter/DisplayConfig')
+            managed=bool(dbus.Interface(d,PROPS).Get(DISPLAY,'PanelOrientationManaged',timeout=2))
+            locked=self.settings.get_boolean(KEY)
+            if managed or locked:
+                self.release()
+                self.note('native' if managed else 'locked')
+                return False
+            p=self.system.get_object(SENSOR,'/net/hadess/SensorProxy')
+            if not self.claimed:
+                if not dbus.Interface(p,PROPS).Get(SENSOR,'HasAccelerometer',timeout=2):
+                    self.note('waiting for accelerometer')
+                    return False
+                dbus.Interface(p,SENSOR).ClaimAccelerometer(timeout=3)
+                self.claimed=True
+                self.note('claimed')
+                self.schedule(850)
+                return False
+            values=dbus.Interface(p,PROPS).GetAll(SENSOR,timeout=2)
+            v=choose(str(values.get('AccelerometerOrientation')),str(values.get('AccelerometerTilt')),managed,locked)
+            if v is None:
+                self.note('flat or no direction')
+                return False
+            if v!=self.previous:
+                result=configure(self.bus,v)
+                self.note(result)
+                self.previous=v
+        except dbus.DBusException as e:
+            self.note('waiting '+str(e.get_dbus_name()))
+        return False
+    def stop(self):
+        self.release()
+        self.loop.quit()
+        return False
+
+def main():
+    if os.geteuid()!=1000:sys.exit('Run as picasso')
+    DBusGMainLoop(set_as_default=True)
+    settings=Gio.Settings.new(SCHEMA)
+    bus=dbus.SessionBus()
+    mode=sys.argv[1] if len(sys.argv)>1 else '--watch'
+    if mode in ('--toggle','--lock','--auto'):
+        lock=not settings.get_boolean(KEY) if mode=='--toggle' else mode=='--lock'
+        if not settings.set_boolean(KEY,lock):sys.exit('Rotation setting is read-only')
+        Gio.Settings.sync()
+        text='已锁定当前方向' if lock else '已开启自动旋转'
+        icon='rotation-locked-symbolic' if lock else 'rotation-allowed-symbolic'
+        subprocess.run(['/usr/bin/notify-send','-i',icon,'屏幕旋转',text],check=False)
+        return
+    if mode=='--verify':
+        for v in range(4):print(v,configure(bus,v,verify=True))
+        print('rotation-lock',settings.get_boolean(KEY),'helper',bool(bus.name_has_owner(SERVICE)))
+        return
+    if mode!='--watch':sys.exit(2)
+    try:owner=dbus.service.BusName(SERVICE,bus=bus,do_not_queue=True)
+    except dbus.exceptions.NameExistsException:return
+    rotation=Rotation(bus,dbus.SystemBus(),settings)
+    rotation.loop.run()
+if __name__=='__main__':main()

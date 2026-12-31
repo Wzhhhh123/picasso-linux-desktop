@@ -1,0 +1,59 @@
+#!/bin/sh
+# Qualcomm WCN3990 depends on the modem subsystem. All modem-owned data and
+# any changes to it stay on /run (tmpfs) for this boot. No cellular connection.
+set -eu
+umask 022
+require_part() {
+    grep -qx "PARTNAME=$2" "/sys/class/block/$1/uevent"
+    test "$(cat "/sys/class/block/$1/ro")" = 1
+}
+require_part sde48 modem
+require_part sde47 dsp
+require_part sdf2 modemst1
+require_part sdf3 modemst2
+require_part sdf4 fsg
+require_part sdf5 fsc
+grep -q '^tmpfs /run tmpfs ' /proc/mounts
+fw=/lib/firmware/qcom/sm7250/xiaomi/picasso/image
+mkdir -p /mnt/modem-fw /mnt/dsp-fw "$fw"
+mount -t vfat -o ro,nodev,nosuid,noexec,umask=077 /dev/sde48 /mnt/modem-fw
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec /dev/sde47 /mnt/dsp-fw
+mount -t tmpfs -o mode=755,noexec,nodev,nosuid,size=4m tmpfs "$fw"
+for f in /mnt/modem-fw/image/* /mnt/dsp-fw/image/*; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f")
+    if [ ! -e "$fw/$name" ]; then ln -s "$f" "$fw/$name"; fi
+done
+test -s "$fw/modem.mdt"
+test -s "$fw/wlanmdsp.mbn"
+# Missing service declarations in the Xiaomi firmware. These three PD domains
+# and instance IDs follow picasso-linux initramfs/init.c, mount_firmware().
+add_map() {
+    printf '{"sr_domain":{"soc":"msm","domain":"%s","subdomain":"%s","qmi_instance_id":%s},"sr_service":[{"provider":"tms","service":"pddump_disabled"}]}\n' "$1" "$2" "$3" >"$fw/tms-pddump-$1-$2.jsn"
+}
+add_map modem root_pd 180
+add_map adsp audio_pd 74
+add_map cdsp root_pd 76
+ath=/lib/firmware/ath10k/WCN3990/hw1.0
+test -s "$ath/firmware-5.bin"
+if [ -s "$fw/bdf_g7a.bin" ]; then board=bdf_g7a.bin; else board=bdwlan.bin; fi
+test -s "$fw/$board"
+if [ "$(readlink "$ath/board.bin" || true)" != "$fw/$board" ]; then
+    ln -sfn "$fw/$board" "$ath/board.bin"
+fi
+echo "Selected $board"
+umask 077
+mkdir -p /run/rmtfs /run/tqftpserv
+chmod 700 /run/rmtfs /run/tqftpserv
+mkdir -p /var/lib/tqftpserv
+mount --bind /run/tqftpserv /var/lib/tqftpserv
+seed() {
+    test "$(blockdev --getsize64 "/dev/$1")" -ge "$3"
+    head -c "$3" "/dev/$1" >"/run/rmtfs/$2"
+    test "$(stat -c %s "/run/rmtfs/$2")" = "$3"
+}
+seed sdf2 modem_fs1 8388608
+seed sdf3 modem_fs2 8388608
+seed sdf4 modem_fsg 8388608
+seed sdf5 modem_fsc 65536
+echo 'Firmware available and read-only, EFS changes isolated in RAM'

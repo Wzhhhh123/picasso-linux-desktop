@@ -1,0 +1,38 @@
+#!/bin/sh
+# Run once per boot. Only start the ADSP if its RPC root is ready. Do not
+# cycle the co-processor if it fails. A normal reboot or operator can retry.
+set -eu
+umask 077
+exec </dev/null >>/run/sensors.log 2>&1
+[ ! -f /etc/picasso-sensors.disabled ] && [ ! -e /run/stopping ] || exit 0
+test -s /lib/firmware/qcom/sm7250/xiaomi/picasso/image/adsp.mdt
+test -x /usr/bin/hexagonrpcd
+test -x /bin/setpriv
+/usr/local/sbin/picasso-sensors-prepare
+r=
+for p in /sys/class/remoteproc/remoteproc*; do
+    if [ "$(cat "$p/name")" = adsp ]; then r=$p; break; fi
+done
+test -n "$r"
+test "$(cat "$r/state")" = offline
+test -e /run/hexagonrpcd/.ready
+echo start > "$r/state"
+stop_adsp() {
+    if [ "$(cat "$r/state")" = running ]; then echo stop > "$r/state" || true; fi
+}
+trap stop_adsp EXIT
+for n in $(seq 1 100); do
+    [ -c /dev/fastrpc-adsp ] && break
+    sleep 0.1
+done
+test -c /dev/fastrpc-adsp
+chown fastrpc:fastrpc /dev/fastrpc-adsp
+chmod 600 /dev/fastrpc-adsp
+setpriv --reuid=fastrpc --regid=fastrpc --clear-groups --nnp /usr/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -s -R /run/hexagonrpcd &
+rpc=$!
+echo "$rpc" >/run/hexagonrpcd.pid
+sleep 1
+kill -0 "$rpc"
+echo 'ADSP sensor RPC ready'
+touch /run/adsp-ready
+wait "$rpc"

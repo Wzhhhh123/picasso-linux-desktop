@@ -1,0 +1,95 @@
+#!/usr/bin/python3
+"""Read the factory Bluetooth address via DMS. No NV data is written.
+The kernel's public-addr operation configures the powered-off HCI only.
+Derived from the QMI protocol used by picasso-linux initramfs/init.c.
+Do not include the device address in diagnostic output.
+"""
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+def run(*args):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       stdin=subprocess.DEVNULL, text=True, timeout=6)
+    if p.returncode:
+        raise RuntimeError("controller or QRTR command failed")
+    return p.stdout
+
+def factory():
+    dms = None
+    for _ in range(25):
+        for line in run("/usr/bin/qrtr-lookup").splitlines():
+            fields = line.split()
+            if len(fields) >= 5 and fields[0] == "2" and fields[2] == "0":
+                dms = (int(fields[3]), int(fields[4]))
+                break
+        if dms is not None:
+            break
+        time.sleep(0.4)
+    if dms is None:
+        raise RuntimeError("no modem DMS service")
+    with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        # DMS Get MAC Address, device type 1 (Bluetooth).
+        request = struct.pack("<BHHHBHI", 0, 1, 0x005C, 7, 1, 4, 1)
+        s.sendto(request, dms)
+        response, source = s.recvfrom(4096)
+    if (source != dms or len(response) < 7 or
+        struct.unpack_from("<BHHH", response) != (2, 1, 0x005C, len(response)-7)):
+        raise RuntimeError("unexpected DMS response")
+    fields = {}
+    pos = 7
+    while pos < len(response):
+        kind, size = struct.unpack_from("<BH", response, pos)
+        pos += 3
+        if pos + size > len(response):
+            raise RuntimeError("truncated response")
+        fields[kind] = response[pos:pos+size]
+        pos += size
+    val = fields.get(16, b"")
+    if fields.get(2) != bytes(4) or len(val) != 7 or val[0] != 6:
+        raise RuntimeError("invalid DMS result")
+    mac = val[1:][::-1]
+    if mac == bytes(6) or mac[0] & 3:
+        raise RuntimeError("invalid factory address")
+    return mac.hex(":").upper()
+
+def ctl(*args):
+    return run("/usr/bin/btmgmt", "--index", "0", *args)
+
+def readback():
+    for _ in range(24):
+        line = ctl("info")
+        m = re.search(r"\baddr ([0-9A-Fa-f:]{17})\b", line)
+        if m:
+            return m[1].upper(), "powered" in line.partition("current settings:")[2].split("\n")[0]
+        time.sleep(0.25)
+    raise RuntimeError("no registered controller")
+
+def main():
+    target = factory()
+    addr, powered = readback()
+    if addr == target:
+        print("Verified factory address on hci0")
+        return
+    if sys.argv[1:] != ["--apply"] or addr != "02:00:00:00:00:01":
+        raise RuntimeError("not using expected placeholder")
+    if powered:
+        ctl("power", "off")
+    ctl("public-addr", target)
+    for _ in range(20):
+        time.sleep(0.25)
+        if readback()[0] == target:
+            print("Factory Bluetooth address loaded and verified")
+            return
+    raise RuntimeError("readback mismatch")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("Bluetooth address check failed:", type(e).__name__, file=sys.stderr)
+        sys.exit(1)

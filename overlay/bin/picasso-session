@@ -1,0 +1,40 @@
+#!/bin/sh
+cd "$HOME" || exit 1
+export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"
+export XDG_RUNTIME_DIR=/run/user/1000
+export LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 LANGUAGE=zh_CN TZ=Asia/Shanghai
+export GDK_SCALE=2 GDK_DPI_SCALE=0.95 NO_AT_BRIDGE=1 GDK_BACKEND=x11
+if [ ! -e /run/picasso-gpu ]; then export GSK_RENDERER=cairo GDK_GL=disable LIBGL_ALWAYS_SOFTWARE=1; fi
+export GTK_IM_MODULE=fcitx XMODIFIERS=@im=fcitx QT_IM_MODULE=fcitx
+export XDG_CURRENT_DESKTOP=Openbox XDG_SESSION_TYPE=x11
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+umask 077
+xset s off
+xset -dpms 2>/dev/null || true
+fcitx5 -d --disable=wayland,waylandim >/run/user/1000/fcitx.log 2>&1 || true
+openbox --config-file "$HOME/.config/openbox/rc.xml" &
+for n in $(seq 1 60); do
+    xprop -root _NET_WORKAREA 2>/dev/null | grep -q '1080, 2400' && break
+    sleep 0.2
+done
+while :; do
+    /usr/bin/picasso-shell &
+    shell_pid=$!
+    for n in $(seq 1 15); do
+        sleep 1
+        kill -0 "$shell_pid" 2>/dev/null || break
+        ready=1
+        for name in Picasso Status Navigation; do
+            if ! xdotool search --onlyvisible --name "^$name$" >/dev/null 2>&1; then
+                ready=0
+                xdotool search --name "^$name$" windowmap 2>/dev/null || true
+            fi
+        done
+        if [ "$ready" = 1 ]; then
+            echo 'Picasso desktop and both bars are visible'
+            break
+        fi
+    done
+    wait "$shell_pid"
+    sleep 2
+done

@@ -1,0 +1,42 @@
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoAddGPU" "false"
+    Option "AllowEmptyInput" "true"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+    Option "DontZap" "true"
+EndSection
+Section "Device"
+    Identifier "Freedreno"
+    Driver "modesetting"
+    Option "kmsdev" "@CARD@"
+    Option "AccelMethod" "glamor"
+    Option "SWcursor" "true"
+EndSection
+Section "Monitor"
+    Identifier "G7A"
+    DisplaySize 70 155
+EndSection
+Section "Screen"
+    Identifier "LCD"
+    Device "Freedreno"
+    Monitor "G7A"
+    DefaultDepth 24
+EndSection
+Section "InputDevice"
+    Identifier "Novatek"
+    Driver "evdev"
+    Option "Device" "@TOUCH@"
+    Option "Mode" "Absolute"
+    Option "Calibration" "0 1080 0 2400"
+    Option "EmulateThirdButton" "true"
+    Option "EmulateThirdButtonTimeout" "650"
+    Option "EmulateThirdButtonMoveThreshold" "30"
+EndSection
+Section "ServerLayout"
+    Identifier "Picasso"
+    Screen "LCD"
+    InputDevice "Novatek" "CorePointer"
+EndSection

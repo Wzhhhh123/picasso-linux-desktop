@@ -1,0 +1,7 @@
+// Local active GNOME sessions must authenticate. Keep picasso out of
+// wheel, whose distro rules grant some software changes without a password.
+polkit.addAdminRule(function(action, subject) {
+    if (subject.user == "picasso" && subject.local && subject.active) {
+        return ["unix-user:picasso"];
+    }
+});

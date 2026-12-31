@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+"""Delegate the sign-in page to the regular GNOME browser via the portal."""
+import os,sys
+from urllib.parse import urlsplit
+from pathlib import Path
+if len(sys.argv)!=2 or any(ord(c)<32 for c in sys.argv[-1]):sys.exit(2)
+uri=sys.argv[1]
+if '://' not in uri and Path(uri).exists(): uri=Path(uri).resolve().as_uri()
+u=urlsplit(uri)
+if u.scheme not in ('https','http','mailto','file'):sys.exit(3)
+if u.scheme in ('https','http') and not u.hostname:sys.exit(3)
+os.execv('/usr/bin/gdbus',['gdbus','call','--session','--dest','org.freedesktop.portal.Desktop',
+    '--object-path','/org/freedesktop/portal/desktop','--method','org.freedesktop.portal.OpenURI.OpenURI',
+    '',uri,'{}'])

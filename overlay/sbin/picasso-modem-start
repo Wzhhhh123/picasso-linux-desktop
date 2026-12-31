@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+umask 077
+cd /
+test -c /dev/qcom_rmtfs_mem1
+test -s /run/rmtfs/modem_fs1
+modem=
+for f in /sys/class/remoteproc/remoteproc*; do
+    if [ "$(cat "$f/name")" = modem ]; then modem=$f; break; fi
+done
+test -n "$modem" && test "$(cat "$modem/state")" = offline || exit 2
+/usr/bin/rmtfs -o /run/rmtfs </dev/null >/run/rmtfs.log 2>&1 &
+r=$!
+/usr/local/bin/pd-mapper </dev/null >/run/pd-mapper.log 2>&1 &
+p=$!
+/usr/bin/tqftpserv </dev/null >/run/tqftpserv.log 2>&1 &
+t=$!
+echo "$r $p $t" >/run/radio.pids
+sleep 2
+for pid in "$r" "$p" "$t"; do kill -0 "$pid"; done
+echo 'Modem helpers started'
+echo start >"$modem/state"
+echo "Modem state $(cat "$modem/state")"
+for n in $(seq 1 35); do
+    if [ -e /sys/class/net/wlan0 ]; then
+        echo 'wlan0 ready'
+        exit 0
+    fi
+    sleep 1
+done
+echo 'No wlan0 after 35 seconds' >&2
+exit 3

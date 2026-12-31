@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run a program in the active local user's graphical session. The arguments
+# are passed directly, never expanded by a shell or sourced from /proc.
+set -eu
+test "$(id -u)" = 1000 || { echo 'Run as picasso' >&2; exit 1; }
+p=$(pgrep -u 1000 -x gnome-shell | head -1)
+test -n "$p" || exit 2
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export XDG_RUNTIME_DIR=/run/user/1000
+export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=gnome
+export LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_MESSAGES=zh_CN.UTF-8 MOZ_ENABLE_WAYLAND=1
+export WAYLAND_DISPLAY=wayland-0
+DBUS_SESSION_BUS_ADDRESS=$(tr '\000' '\n' <"/proc/$p/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -1)
+test -n "$DBUS_SESSION_BUS_ADDRESS"
+export DBUS_SESSION_BUS_ADDRESS
+cd "$HOME"
+exec "$@"

@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=Rotation lock
+Name[zh_CN]=屏幕旋转
+Comment=Switch between automatic and locked orientation
+Comment[zh_CN]=在自动旋转和锁定当前方向之间切换
+Icon=rotation-allowed-symbolic
+Exec=/usr/local/bin/picasso-rotation --toggle
+OnlyShowIn=GNOME;
+Categories=Settings;HardwareSettings;
+Keywords=Orientation;Rotation;Sensor;
+Keywords[zh_CN]=方向;旋转;锁定;横屏;竖屏;
+Terminal=false
+Actions=Auto;Lock;
+
+[Desktop Action Auto]
+Name=Auto-rotate
+Name[zh_CN]=开启自动旋转
+Exec=/usr/local/bin/picasso-rotation --auto
+
+[Desktop Action Lock]
+Name=Lock current orientation
+Name[zh_CN]=锁定当前方向
+Exec=/usr/local/bin/picasso-rotation --lock

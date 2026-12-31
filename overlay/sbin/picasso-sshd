@@ -1,0 +1,14 @@
+#!/bin/sh
+umask 077
+exec </dev/null >>"/run/ssh-$1.log" 2>&1
+case "$1" in
+    usb)
+        while [ ! -s /run/interface ]; do sleep 1; done
+        iface=$(cat /run/interface)
+        test -e "/sys/class/net/$iface" || { sleep 3; exit 1; }
+        port=22 ;;
+    local) iface=lo; port=127.0.0.1:22 ;;
+    *) exit 1 ;;
+esac
+# Bind to USB or loopback by interface. No ssh service on Wi-Fi.
+exec /usr/sbin/dropbear -F -E -s -j -k -l "$iface" -p "$port" -P "/run/dropbear-$1.pid" -r /etc/dropbear/host

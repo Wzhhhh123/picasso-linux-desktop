@@ -1,0 +1,17 @@
+[Desktop Entry]
+Name=CC Switch
+Name[zh_CN]=CC Switch
+GenericName=AI client configuration
+GenericName[zh_CN]=编程助手配置切换
+Comment=Manage Codex and other coding assistant profiles
+Comment[zh_CN]=管理 Codex 等编程助手的服务配置
+Type=Application
+Exec=/usr/local/bin/cc-switch
+TryExec=/usr/local/bin/cc-switch
+Icon=cc-switch
+Terminal=false
+StartupNotify=true
+StartupWMClass=cc-switch
+Categories=Development;
+Keywords=Codex;Claude;Gemini;Switch;
+Keywords[zh_CN]=Codex;Claude;Gemini;Switch;切换;配置;

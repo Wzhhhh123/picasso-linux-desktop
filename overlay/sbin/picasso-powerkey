@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+"""Control the backlight without entering suspend."""
+from pathlib import Path
+import struct
+import time
+
+brightness = Path("/sys/class/backlight/backlight/brightness")
+saved = Path("/var/lib/picasso/brightness")
+event = struct.Struct("@llHHi")
+
+def current():
+    return int(brightness.read_text().strip())
+
+def light(level):
+    brightness.write_text(str(max(0, min(level, 4095))) + "\n")
+
+def key():
+    for dev in Path("/sys/class/input").glob("event*"):
+        if "pwrkey" in (dev / "device/name").read_text():
+            return Path("/dev/input") / dev.name
+    time.sleep(3)
+    raise RuntimeError("No power key")
+
+try:
+    value = int(saved.read_text())
+    if not 100 <= value <= 4095:
+        value = 1050
+except (ValueError, OSError):
+    value = max(120, current())
+light(value)
+then = 0.0
+with key().open("rb", buffering=0) as fd:
+    while True:
+        _, _, kind, code, action = event.unpack(fd.read(event.size))
+        if Path("/run/x11-active").exists():
+            continue
+        now = time.monotonic()
+        if kind == 1 and code == 116 and action == 1 and now - then > .33:
+            then = now
+            level = current()
+            if level > 0:
+                value = max(100, level)
+                saved.write_text(str(value))
+                light(0)
+            else:
+                light(value)

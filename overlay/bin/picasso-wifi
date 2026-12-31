@@ -1,0 +1,426 @@
+#!/usr/bin/python3
+"""Local, unprivileged Wi-Fi panel for the Picasso touchscreen."""
+import os
+import sys
+import re
+import time
+import socket
+import hashlib
+import tempfile
+
+
+class WifiError(Exception):
+    pass
+
+
+def ask(command):
+    # AF_UNIX avoids shell parsing and keeps credentials out of argv, logs and files.
+    if any(c in command for c in ('\n', '\r', '\x00')):
+        raise WifiError("输入中不能包含换行符")
+    with tempfile.TemporaryDirectory(prefix="picasso-wifi-", dir=os.getenv("XDG_RUNTIME_DIR") or "/tmp") as temp:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+            channel.settimeout(1.2)
+            try:
+                channel.bind(os.path.join(temp, "c"))
+                channel.connect("/run/wpa_supplicant/wlan0")
+                channel.send(command.encode())
+                return channel.recv(65535).decode("utf-8", "replace").rstrip("\n")
+            except OSError:
+                raise WifiError("无线网卡正在准备，请稍后刷新") from None
+
+
+def ok(command):
+    if ask(command) != "OK":
+        raise WifiError("无线服务未接受设置，请重试")
+
+
+def ssid_bytes(text):
+    # Decode wpa_supplicant's printf_encode strings, preserving embedded UTF-8.
+    chars = bytearray()
+    i = 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            if text[i+1] == "x" and re.fullmatch("[0-9a-fA-F]{2}", text[i+2:i+4]):
+                chars.append(int(text[i+2:i+4], 16))
+                i += 4
+                continue
+            escape = {'\\': 92, '"': 34, 'n': 10, 't': 9, 'r': 13, 'e': 27}
+            if text[i+1] in escape:
+                chars.append(escape[text[i+1]])
+                i += 2
+                continue
+        chars.extend(text[i].encode())
+        i += 1
+    return bytes(chars)
+
+
+def pretty(ssid):
+    return "".join(c if c.isprintable() else "�" for c in ssid.decode("utf-8", "replace"))
+
+
+def status():
+    return dict(line.split("=", 1) for line in ask("STATUS").splitlines() if "=" in line)
+
+
+def security(flags):
+    if 'PSK' in flags and ('WPA2' in flags or 'RSN' in flags):
+        return "WPA2"
+    if 'SAE' in flags:
+        return "WPA3"
+    if any(s in flags for s in ("WPA", "RSN", "WEP", "OWE", "EAP", "DPP", "OSEN", "WAPI")):
+        return "其他加密"
+    return "开放"
+
+
+def results():
+    entries = {}
+    for line in ask("SCAN_RESULTS").splitlines()[1:]:
+        cols = line.split("\t", 4)
+        if len(cols) != 5 or not cols[1].isdigit() or not cols[2].lstrip("-").isdigit():
+            continue
+        _, freq, strength, flags, label = cols
+        raw = ssid_bytes(label)
+        if not 1 <= len(raw) <= 32 or not any(raw) or "ESS" not in flags:
+            continue
+        sec = security(flags)
+        key = (raw, sec)
+        band = "5 GHz" if int(freq) >= 4900 else "2.4 GHz"
+        if key not in entries:
+            entries[key] = [int(strength), set()]
+        entries[key][0] = max(entries[key][0], int(strength))
+        entries[key][1].add(band)
+    return sorted(((raw, sec, db, " / ".join(sorted(bands)))
+                  for (raw, sec), (db, bands) in entries.items()), key=lambda e: -e[2])
+
+
+def profiles():
+    rows = {}
+    for line in ask("LIST_NETWORKS").splitlines()[1:]:
+        cols = line.split("\t", 3)
+        if len(cols) >= 2 and cols[0].isdigit():
+            rows[int(cols[0])] = ssid_bytes(cols[1])
+    return rows
+
+
+def configure(raw, sec, password):
+    if not 1 <= len(raw) <= 32:
+        raise WifiError("请检查网络名称")
+    params = [("ssid", raw.hex())]
+    if sec == "WPA2":
+        secret = password.encode()
+        if re.fullmatch("[0-9a-fA-F]{64}", password):
+            psk = password.lower()
+        elif 8 <= len(secret) <= 63:
+            psk = hashlib.pbkdf2_hmac("sha1", secret, raw, 4096, 32).hex()
+        else:
+            raise WifiError("WPA2 密码应为 8 至 63 字节，或 64 位十六进制密钥")
+        params += [("key_mgmt", "WPA-PSK"), ("proto", "RSN"), ("psk", psk)]
+    elif sec == "WPA3":
+        if not 1 <= len(password.encode()) <= 63 or any(not ch.isprintable() for ch in password):
+            raise WifiError("请检查 WPA3 密码")
+        params += [("key_mgmt", "SAE"), ("ieee80211w", "2"), ("sae_password", password.encode().hex())]
+    elif sec == "开放":
+        params.append(("key_mgmt", "NONE"))
+    else:
+        raise WifiError("此界面暂不支持这种加密方式")
+    value = ask("ADD_NETWORK")
+    if not value.isdigit():
+        raise WifiError("无法建立网络配置")
+    index = int(value)
+    try:
+        for key, arg in params:
+            ok(f"SET_NETWORK {index} {key} {arg}")
+    except Exception:
+        ask(f"REMOVE_NETWORK {index}")
+        raise
+    return index
+
+
+def diagnostics():
+    if ask("PING") != "PONG":
+        raise WifiError("无线服务未响应")
+    peers = results()
+    print("Wireless control reachable, visible groups:", len(peers))
+    for label in ("2.4 GHz", "5 GHz"):
+        print(label, sum(label in row[3] for row in peers))
+    assert pretty(ssid_bytes(r"Wi-Fi \xe4\xb8\xad\xe6\x96\x87")) == "Wi-Fi 中文"
+    assert ssid_bytes(r'\\x41') == b'\\x41'
+    assert security("[WPA2-PSK-CCMP][ESS]") == "WPA2"
+    assert security("[WPA2-EAP-CCMP][ESS]") == "其他加密"
+    assert security("[WPA2-SAE-CCMP][ESS]") == "WPA3"
+    # Profiles stay disabled. Do not try to associate or save these test values.
+    before = profiles()
+    for mode in ("WPA2", "WPA3", "开放"):
+        index = configure(b"picasso-local-selftest", mode, "Test_only_42")
+        try:
+            assert ask(f"GET_NETWORK {index} key_mgmt") in ("WPA-PSK", "SAE", "NONE")
+        finally:
+            ok(f"REMOVE_NETWORK {index}")
+    assert profiles() == before
+    print("PASS: UTF-8 names, adding/removing disabled test profiles. No association or save requested.")
+
+
+if __name__ == "__main__" and "--check" in sys.argv:
+    diagnostics()
+    sys.exit(0)
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango
+
+
+STYLE = b"""
+window { background-color: #102038; color: #eff7ff; }
+label { color: #e9f4ff; font-family: 'WenQuanYi Zen Hei'; font-size: 20px; }
+.heading { font-size: 36px; font-weight: bold; }
+.sub { font-size: 16px; color: #a7bdd6; }
+.hint { font-size: 17px; color: #90eed3; }
+button { background: #203852; border: none; border-radius: 15px; color:#eaf5ff;
+    padding: 9px 14px; box-shadow:none; min-height: 34px; text-shadow: none; }
+button:hover { background: #2b4869; }
+button:active { background: #276559; }
+button.action { background: #186153; }
+button.warn { background: #753e4b; }
+button label { font-size: 18px; }
+entry { font-size: 23px; background: #f1f8ff; color: #112840; min-height: 46px; padding: 4px 12px; border-radius: 12px; }
+scrolledwindow { border: none; background: transparent; }
+scrollbar slider { min-width: 7px; background: #70889b; }
+"""
+
+
+def tag(text, style=None):
+    widget = Gtk.Label(label=text, xalign=0)
+    widget.set_ellipsize(Pango.EllipsizeMode.END)
+    widget.set_max_width_chars(25)
+    if style:
+        widget.get_style_context().add_class(style)
+    return widget
+
+
+def button(text, fn, style=None):
+    b = Gtk.Button(label=text)
+    if style:
+        b.get_style_context().add_class(style)
+    b.connect("clicked", lambda *_: fn())
+    return b
+
+
+def row(*children):
+    group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    for child in children:
+        group.pack_start(child, True, True, 0)
+    return group
+
+
+class Panel:
+    def __init__(self):
+        self.window = Gtk.Window(title="Wi-Fi")
+        self.window.set_wmclass("picasso-wifi", "PicassoWifi")
+        self.window.set_default_size(450, 580)
+        self.window.connect("destroy", self.on_exit)
+        self.window.set_border_width(23)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
+        self.window.add(box)
+        box.pack_start(tag("Wi-Fi", "heading"), False, False, 0)
+        self.connected = tag("正在查询连接", "hint")
+        box.pack_start(self.connected, False, False, 0)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.pack_start(self.body, True, True, 0)
+        self.note = tag("", "sub")
+        self.note.set_line_wrap(True)
+        self.note.set_ellipsize(Pango.EllipsizeMode.NONE)
+        box.pack_end(self.note, False, False, 0)
+        self.added = None
+        self.waiting = None
+        self.old = None
+        self.selected = None
+        self.page = 0
+        self.draw_list()
+        self.window.show_all()
+        self.update()
+        self.scan()
+        GLib.timeout_add(1200, self.update)
+
+    def clear(self):
+        for child in self.body.get_children():
+            self.body.remove(child)
+
+    def info(self, text):
+        self.note.set_text(text)
+
+    def cancel_trial(self):
+        if self.waiting is not None:
+            try:
+                if self.added is not None:
+                    ok(f"REMOVE_NETWORK {self.added}")
+                if self.old is not None:
+                    ok(f"SELECT_NETWORK {self.old}")
+                else:
+                    ok("DISCONNECT")
+            except WifiError:
+                pass
+        self.waiting = self.added = self.old = None
+
+    def on_exit(self, *_):
+        self.cancel_trial()
+        Gtk.main_quit()
+
+    def update(self):
+        try:
+            state = status()
+            linked = state.get("wpa_state") == "COMPLETED"
+            if linked:
+                label = pretty(ssid_bytes(state.get("ssid", "")))
+                self.connected.set_text(label + "  ·  " + state.get("ip_address", "正在获取地址"))
+            else:
+                self.connected.set_text("正在连接" if self.waiting is not None else "尚未连接")
+            if self.waiting is not None:
+                if linked and state.get("id") == str(self.waiting):
+                    self.waiting = self.added = self.old = None
+                    self.draw_list()
+                    saved = ask("SAVE_CONFIG") == "OK"
+                    self.info("已连接，配置已保存" if saved else "已连接，本次未保存配置")
+                elif time.monotonic() > self.until:
+                    self.cancel_trial()
+                    self.info("连接超时，请检查密码和信号后再试")
+        except WifiError as err:
+            self.connected.set_text(str(err))
+        return True
+
+    def scan(self):
+        if self.page != 0:
+            return
+        try:
+            reply = ask("SCAN")
+            if reply not in ("OK", "FAIL-BUSY"):
+                raise WifiError("暂时无法扫描，请稍后重试")
+            self.info("正在扫描 2.4 GHz 和 5 GHz 网络…")
+            GLib.timeout_add(3800, self.refreshed)
+        except WifiError as err:
+            self.info(str(err))
+
+    def refreshed(self):
+        if self.page == 0:
+            self.draw_list()
+        return False
+
+    def disconnect(self):
+        try:
+            ok("DISCONNECT")
+            self.info("已断开。重新选择网络即可连接")
+        except WifiError as err:
+            self.info(str(err))
+
+    def draw_list(self):
+        self.cancel_trial()
+        self.page = 0
+        self.clear()
+        self.body.pack_start(row(button("刷新", self.scan, "action"), button("断开", self.disconnect)), False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_capture_button_press(True)
+        items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        scroll.add(items)
+        self.body.pack_start(scroll, True, True, 0)
+        self.body.pack_start(row(button("上一页", lambda: self.scroll(scroll, -1)),
+                                 button("下一页", lambda: self.scroll(scroll, 1))), False, False, 0)
+        try:
+            known = profiles()
+            rows = results()
+            seen = set()
+            for raw, sec, strength, bands in rows:
+                seen.add(raw)
+                saved = [n for n, s in known.items() if raw == s]
+                label = ("已保存 · " if saved else "") + f"{sec}   {bands}   {strength} dBm"
+                self.add_item(items, raw, sec, label, saved)
+            for n, raw in known.items():
+                if raw not in seen:
+                    self.add_item(items, raw, "未扫描到", "已保存 · 不在范围内", [n])
+            self.info(f"找到 {len(rows)} 个网络，点选名称连接" if rows else "刷新可用网络后，点选名称连接")
+        except WifiError as err:
+            self.info(str(err))
+        self.body.show_all()
+
+    def scroll(self, view, direction):
+        a = view.get_vadjustment()
+        a.set_value(a.get_value() + direction * max(64, a.get_page_size() - 60))
+
+    def add_item(self, items, raw, sec, sub, known):
+        widget = Gtk.Button()
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        content.add(tag(pretty(raw)))
+        content.add(tag(sub, "sub"))
+        widget.add(content)
+        widget.connect("clicked", lambda *_: self.detail(raw, sec, known))
+        items.pack_start(widget, False, False, 0)
+
+    def detail(self, raw, sec, saved):
+        self.page = 1
+        self.clear()
+        self.selected = raw, sec
+        self.body.pack_start(tag(pretty(raw)), False, False, 0)
+        self.body.pack_start(tag(sec, "sub"), False, False, 0)
+        self.entry = Gtk.Entry()
+        self.entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.entry.set_visibility(False)
+        self.entry.set_placeholder_text("输入 Wi-Fi 密码")
+        self.entry.set_max_length(64)
+        if sec in ("WPA2", "WPA3"):
+            self.body.pack_start(self.entry, False, False, 0)
+            self.entry.connect("activate", lambda *_: self.join())
+            self.body.pack_start(button("显示 / 隐藏密码", lambda: self.entry.set_visibility(not self.entry.get_visibility())), False, False, 0)
+        if sec in ("WPA2", "WPA3", "开放"):
+            self.body.pack_start(button("使用新密码" if saved and sec != "开放" else "连接并保存", self.join, "action"), False, False, 0)
+        if saved:
+            self.body.pack_start(row(button("使用已保存配置", lambda: self.join(saved[0]), "action"),
+                                     button("忘记网络", lambda: self.forget(saved), "warn")), False, False, 0)
+        self.body.pack_start(button("返回列表", self.draw_list), False, False, 0)
+        self.body.show_all()
+        if sec in ("WPA2", "WPA3"):
+            self.entry.grab_focus()
+            self.info("点底栏的键盘输入密码。连接成功后自动保存")
+        elif sec == "开放":
+            self.info("开放网络没有加密，请只连接受信任的网络")
+        else:
+            self.info("当前支持 WPA2 个人版、WPA3 个人版及开放网络")
+
+    def forget(self, ids):
+        self.cancel_trial()
+        try:
+            for idx in ids:
+                ok(f"REMOVE_NETWORK {idx}")
+            ok("SAVE_CONFIG")
+            self.draw_list()
+            self.info("已删除保存的配置")
+        except WifiError as err:
+            self.info(str(err))
+
+    def join(self, saved=None):
+        if self.waiting is not None:
+            return
+        raw, sec = self.selected
+        try:
+            current = status()
+            old = current.get("id")
+            self.old = int(old) if old and old.isdigit() and current.get("wpa_state") == "COMPLETED" else None
+            if saved is None:
+                self.added = configure(raw, sec, self.entry.get_text())
+                self.entry.set_text("")
+                saved = self.added
+            self.waiting = saved
+            self.until = time.monotonic() + 28
+            ok(f"SELECT_NETWORK {saved}")
+            ok("RECONNECT")
+            self.info("正在连接，请稍候。返回列表将取消此次连接")
+        except WifiError as err:
+            self.cancel_trial()
+            self.info(str(err))
+
+
+if __name__ == "__main__":
+    css = Gtk.CssProvider()
+    css.load_from_data(STYLE)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    component = Panel()
+    Gtk.main()
