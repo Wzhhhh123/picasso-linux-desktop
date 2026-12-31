@@ -6,7 +6,7 @@
 
 | 组件 | 参考机版本 | 来自哪里 |
 | --- | --- | --- |
-| Codex 桌面版 | `chatgpt` 26.1218.102019，arm64 | [官方 Linux ARM64 deb](https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_arm64.deb) |
+| Codex 桌面版 | `chatgpt` 26.1218.102019，arm64 | [官方 Linux ARM64 指定版本](https://persistent.oaistatic.com/codex-app-prod/linux/deb/pool/main/c/chatgpt/chatgpt_26.1218.102019_arm64.deb) |
 | Codex CLI | `0.180.0-alpha.5.1` | 上述包附带的可执行文件 |
 | CC Switch | 4.0.66，ARM64 | [上游发布页](https://github.com/farion1231/cc-switch/releases/tag/v4.0.66) |
 | Ubuntu Base | 24.04.5，ARM64 | [Ubuntu 官方镜像目录](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/) |
@@ -27,7 +27,7 @@ python picasso.py apps
 python picasso.py apps --codex-deb "chatgpt_arm64.deb" --cc-appimage "CC-Switch-v4.0.66-Linux-arm64.AppImage"
 ```
 
-程序只接受 [apps.py](../src/picasso/apps.py) 和 [apps.sh](../installer/apps.sh) 中核对过的 SHA-256。**官方 latest 地址会变**，如果上游更新，安装器会拒绝新包。已有匹配文件可使用本地参数，否则等待重新验证的版本。不要为绕过报错删除校验或随便改散列，CC Switch 的 AppImage 解包偏移也随版本变化。应用包没有随本项目再分发。
+程序只接受 [apps.py](../src/picasso/apps.py) 和 [apps.sh](../installer/apps.sh) 中核对过的 SHA-256。优先使用官方软件源的指定版本，另有官方 `latest` 链接作为备用。备用地址也必须匹配同一个校验值。上游替换或下架文件时，安装器会拒绝未核验的新包。已有匹配文件可使用本地参数，否则等待重新验证的版本。不要为绕过报错删除校验或随便改散列，CC Switch 的 AppImage 解包偏移也随版本变化。应用包没有随本项目再分发。
 
 在应用安装启动后，手机端工作独立于 SSH 连接。如果 USB 中断，在 `python picasso.py ssh` 中用以下只读命令检查。找到刚才命令打印的目录，不要盲目重复运行 apps。
 

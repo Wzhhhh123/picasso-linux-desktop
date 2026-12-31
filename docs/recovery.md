@@ -14,6 +14,7 @@
 | `status` 找不到任务或显示 failed | 不要认为磁盘仍完好，也不要直接刷 boot。保持当前状态，从 `ssh --ram` 读取下文列出的标志和日志。确认现场后再做恢复决定 |
 | `to-fastboot` 未回到引导加载器 | 先等正常关机完成，查看 `fastboot devices`。桌面关机流程只在根分区已重新挂载为只读时请求 bootloader。若又进了系统，先正常关机，再按音量下和电源进入 fastboot |
 | `test-boot` 后没有桌面 | 等待开机，试 `python picasso.py ssh`。若只出现救援接口，使用 `python picasso.py ssh --ram --pair`。核对根挂载和开机日志。**不要执行 flash-boot** |
+| `health` 或 `verify` 报告内核阻塞、GPU 告警 | 保存文件，先检查 [状态计数](validation.md) 和实际桌面。即使后来短暂恢复，仍要排查后再考虑刷入。试启动再次验证失败时会撤销上一次通过记录 |
 | `flash-boot` 中断 | 等 fastboot 客户端完全停止，确认当前引导状态。程序在尝试写入前记录一次性标志，禁止自动重写。若已启动新系统，运行 `verify` 回读内容。其余情况先用下文的救援模式检查 |
 | 官方 App 版本或散列变化 | 按 [应用说明](apps.md) 使用已核对的本地版本。应用安装失败不会要求重新安装整个系统 |
 

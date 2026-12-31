@@ -1,6 +1,6 @@
 # Redmi K30 5G 原生 Linux 桌面
 
-[下载安装器](https://github.com/Wzhhhh123/picasso-linux-desktop/releases) · [安装步骤](docs/install.md) · [故障与恢复](docs/recovery.md) · [Codex 和 CC Switch](docs/apps.md) · [实测记录](docs/validation.md) · [English](docs/english.md)
+[下载安装器](https://github.com/Wzhhhh123/picasso-linux-desktop/releases) · [安装步骤](docs/install.md) · [故障与恢复](docs/recovery.md) · [Codex 和 CC Switch](docs/apps.md) · [实测记录](docs/validation.md) · [内核构建](docs/kernel.md) · [English](docs/english.md)
 
 ![Redmi K30 5G 原生 Linux 桌面，Alpine Linux、GNOME 与 Wayland](docs/img/cover.png)
 
@@ -51,7 +51,7 @@ python picasso.py plan
 1. 阅读 [完整安装步骤和前置条件](docs/install.md)。建议先只做 `prepare --ram-only`、`trial`、`inspect`，验证临时启动、USB 与原 boot 备份。RAM 试启动是命令行救援环境，屏幕可能保持黑色。
 2. `stage` 在手机内存里组装桌面，先检查固件、分区、温度和电量。**到这里可以停止，尚未格式化。**
 3. 确认有完整备份后，才考虑 `install`。安装成功后先用 `test-boot` 试启动桌面，测试实际触屏、Wi-Fi、键鼠和稳定性。若卡死，停在这里看 [恢复文档](docs/recovery.md)。
-4. 通过 `verify` 后，仍需单独确认才允许 `flash-boot`。自动重启后再次 `verify`，核对实际写入的 boot 内容。
+4. 运行 `python picasso.py health --samples 60` 可在电脑上观察约十分钟的桌面响应和内核异常计数。这项检查不会改动设置。通过 `verify` 后，仍需单独确认才允许 `flash-boot`。自动重启后再次 `verify`，核对实际写入的 boot 内容。
 
 每台手机在自己的电脑上生成密钥、启动镜像和安装记录。仓库不附带通用 root 密码、已经配对的可刷镜像、厂商固件、应用安装包或任何人的系统备份。**保管好 `.local/`，丢失或泄露会影响 root 救援权限。**
 
@@ -63,6 +63,7 @@ python picasso.py plan
 | [installer](installer) | RAM 启动、只读检查、桌面组装、授权写入、开机验证、应用可选安装 |
 | [overlay](overlay) | 设备服务、GNOME、旋转、蓝牙、频率管理、SSH 和应用启动器 |
 | [support](support) | GPU 测试、iio-sensor-proxy 修正、模块构建和备用桌面 |
+| [tools](tools) | [从源码构建和模拟试启实验内核 r1](docs/kernel.md)，与正常安装完全分开 |
 | [tests](tests) | 不需要手机、无需管理员权限的离线测试 |
 
 感谢 [minhtritt1996/picasso-linux](https://github.com/minhtritt1996/picasso-linux) 的 boot223、设备树、内核补丁和硬件适配工作。我们以此为基础组织可重复的安装过程、桌面配置和维护工具。具体版本、下载校验、许可证与贡献说明见 [来源清单](docs/sources.md)。

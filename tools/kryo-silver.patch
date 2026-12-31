@@ -1,0 +1,17 @@
+SPDX-License-Identifier: GPL-2.0-only
+Based on Linux 7.3.5 arch/arm64/kernel/cpu_errata.c.
+Experimental MIDR match for repeat_tlbi. No hardware fix is asserted.
+
+--- a/arch/arm64/kernel/cpu_errata.c
++++ b/arch/arm64/kernel/cpu_errata.c
+@@ -343,6 +343,10 @@
+ 	{
+ 		ERRATA_MIDR_ALL_VERSIONS(MIDR_CORTEX_A55),
+ 	},
++	{
++		/* Also try repeated TLBI for the observed Kryo4xx Silver rdpe. */
++		ERRATA_MIDR_REV(MIDR_QCOM_KRYO_4XX_SILVER, 0xd, 0xe),
++	},
+ #endif
+ #ifdef CONFIG_ARM64_ERRATUM_2441009
+ 	{

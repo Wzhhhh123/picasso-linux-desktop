@@ -42,6 +42,8 @@ ssh -o IdentitiesOnly=yes -i .local/client -p 2222 root@手机IPv4
 sftp -o IdentitiesOnly=yes -i .local/client -P 2222 root@手机IPv4
 ```
 
+为减少局域网空闲连接掉线，SSH 服务端仅在已建立的会话里每 20 秒检查一次空闲连接。它不会为无人使用的 Wi-Fi 主动发送外网请求。若手机、路由器或网络本身断开，仍需重新连接。重要文件传输前请保留 USB 救援通道。
+
 公版 OpenSSH 缺省只监听回环地址，Wi-Fi 采用当前 NetworkManager 配置 UUID、同网段单个客户端地址、客户端密钥三项限制，禁止密码、键盘交互和端口转发。换路由器或电脑地址变动后需重新绑定。不要把 SSH 转发到公网。可以用 `sudo rc-service sshd disable` 关闭并禁止下次自启，`enable` 恢复。`stop` 仅停止当前监听，已有登录会话可能继续存在。`start`、`restart`、`checkconfig` 和 `status` 可用于排障。此管理脚本不影响 USB 22。
 
 ## 备份和数据安全

@@ -242,8 +242,50 @@ def job_status(state, remote=None, *,wait=False):
     print("Installation complete. Boot partition unchanged. Next: to-fastboot and test-boot.")
     return True
 
+# The public summary is deliberately numeric. Reject extra fields so a raw
+# diagnostic, device address or shell error cannot pass through as a sample.
+COUNTERS = ("uptime","mem_mib","battery","soc_mc","rcu","ext","gpu","stuck",
+            "deauth","wlan_timeout","bt_inputs","gnome")
+
+def health_sample(raw):
+    values=parse_values(raw)
+    require(set(values)==set(COUNTERS)|{"boot_id"} and re.fullmatch(UUID,values["boot_id"]),
+            "Unexpected fields in health report")
+    for k in COUNTERS:
+        require(re.fullmatch(r"-?[0-9]{1,12}" if k=="soc_mc" else r"[0-9]{1,12}",values[k]),
+                "Invalid health counter")
+    counts={k:int(values[k]) for k in COUNTERS}
+    require(counts["gnome"] in (0,1) and counts["battery"]<=100 and -40000<counts["soc_mc"]<110000,
+            "Unexpected health reading")
+    return values["boot_id"],counts
+
+def health(state, samples):
+    require(state.get("installed") and state.get("tested") and state["tested"]==state["desktop_sha"],
+            "Start your UFS desktop with test-boot first")
+    require(1<=samples<=720,"Use 1 to 720 samples")
+    previous_id=None
+    try:
+        remote=Remote(state,"ufs")
+        for i in range(samples):
+            raw=remote.text("sh -s",data=boot.script("health.sh"),timeout=16)
+            boot_id,data=health_sample(raw)
+            require(previous_id is None or previous_id==boot_id,"Device restarted during observation")
+            previous_id=boot_id
+            print(f"{i+1}/{samples} "+" ".join(f"{k}={v}" for k,v in data.items()),flush=True)
+            require(data["gnome"]==1 and not any(data[x] for x in ("rcu","gpu","stuck","ext")),
+                    "Desktop or kernel warning. Save your work and see docs/recovery.md.")
+            if i+1<samples:
+                time.sleep(10)
+    except (OSError,TimeoutError) as e:
+        raise Stop("USB observation interrupted. Check the cable and phone before continuing.") from e
+
 def verify(state,*,post=False):
     require(state.get("installed") and state.get("tested")==state["desktop_sha"],"Run test-boot first")
+    # A failed or interrupted new verification must not leave permission
+    # to flash from a previous successful sample of the same test session.
+    if not post and not state.get("flash_attempt") and state.get("verified"):
+        state.pop("verified")
+        save(state)
     r=Remote(state,"ufs")
     args=[state[k] for k in ("filesystem","installer","part","boot_part")]
     require(all(re.fullmatch("[0-9a-f-]{32,36}",v) for v in args),"Bad local installation state")

@@ -110,6 +110,39 @@ def batches(paths, cap=48*1024*1024):
     if group:
         yield group
 
+# Ship only the reviewed support files. Editors, backups and personal files
+# next to a script must never become part of the root filesystem or upload.
+OVERLAY = {
+    "apps": "app-start.sh browser.desktop cc-switch.desktop launcher.py open-web.py unpack.sh",
+    "codex": "chatgpt.desktop codex-projects codex-terminal launcher.py maintenance.sh pin.py smoke-test.py xdg-open",
+    "bin": "gnome-user picasso-firefox picasso-open-wifi picasso-rotation picasso-session picasso-wifi",
+    "config": (
+        "85-picasso-sensors.rules admin.rules firefox-esr-picasso.js gdm.conf gnome-env.sh gnome.settings "
+        "inittab logind.conf NetworkManager.conf org.picasso.Rotation.service picasso-admin.desktop "
+        "picasso.sudoers rc.xml rotation-autostart.desktop rotation.desktop xorg-fb.conf.in xorg-gpu.conf.in"
+    ),
+    "openssh": "00-picasso.conf dispatcher.sh openssh.py service.sh",
+    "sbin": (
+        "picasso-bluetooth picasso-bt-address picasso-control picasso-display picasso-lp "
+        "picasso-modem-prepare picasso-modem-start picasso-network picasso-powerkey picasso-radio "
+        "picasso-sensor-proxy picasso-sensors picasso-sensors-prepare picasso-serial picasso-shutdown "
+        "picasso-sshd picasso-stability picasso-startup picasso-usb picasso-usb-link picasso-x11"
+    ),
+}
+
+def overlay_files(*folders):
+    root = BASE / "overlay"
+    require(not root.is_symlink() and root.resolve()==root, "Use a regular overlay directory")
+    files = {}
+    for folder in folders:
+        require(folder in OVERLAY, "Unknown overlay")
+        for name in OVERLAY[folder].split():
+            path = root / folder / name
+            require(path.is_file() and not path.is_symlink() and path.resolve()==path,
+                    f"Missing or linked overlay file: {folder}/{name}")
+            files[folder+"/"+name] = path
+    return files
+
 def source_files(phase,cache=CACHE):
     require(phase in PHASES, "Unknown package phase")
     files={"alpine.tar.gz":pinned("alpine.tar.gz",cache),
@@ -123,11 +156,8 @@ def source_files(phase,cache=CACHE):
                      "wallpaper.c","iio-early-claim.patch"):
             files["build/"+name]=BASE/"support"/name
     else:
-        for folder in ("sbin","bin","openssh","config"):
-            root=BASE/"overlay"/folder
-            for f in root.iterdir():
-                if f.is_file() and f.name!=".DS_Store":
-                    files["setup/overlay/"+folder+"/"+f.name]=f
+        for relative,path in overlay_files("sbin","bin","openssh","config").items():
+            files["setup/overlay/"+relative]=path
         for name in ("configure.sh","vendor.sh","check-firmware.sh","transfer.sh"):
             files["setup/"+name]=BASE/"installer"/name
         files["setup/dock.zip"]=pinned("dock.zip",cache)

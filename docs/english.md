@@ -31,11 +31,14 @@ Run `python picasso.py plan` for the offline outline. **Run one step at a time. 
 | `to-fastboot` | Request bootloader mode only after the phone reports completion. Wait for fastboot |
 | `test-boot` | Temporarily boot from the new internal root, leaving boot untouched |
 | `verify` | Confirm identity, ext4, GNOME, GPU and input device checks. Test touch, rotation, radio, stability and `ssh` yourself. Stop here if anything fails |
+| `health --samples 60` | Optional. Observe numeric GNOME and kernel counters over USB, ten seconds apart. A failed sample is a reason to stop and investigate |
 | `to-fastboot` | Save work first. This requires confirmation and a recent verification |
 | **`flash-boot`** | **Overwrites boot** after separate confirmation, then reboots |
 | `verify` | Verify the image bytes on boot and the running system again |
 | `apps` | Optional, both ARM64 applications. Requires network access and about 10 GiB free. Exact hashes only. See [versions](apps.md) |
 
 Start recovery only when no installation is running. From bootloader fastboot use `python picasso.py rescue` with the original pairing and `python picasso.py ssh --ram --pair` to pin the newly generated RAM server key via USB. Do not manually change state, format partitions, force a flash or disable signature checks. Never post raw logs, device IDs, network details, application secrets or `.local/` to issues.
+
+An independent [ARM64 kernel experiment](kernel.md) builds from pinned Linux sources for testing in a diskless QEMU VM. It has not been booted on the reference phone. The installer continues to use boot223.
 
 Based on [minhtritt1996/picasso-linux boot223](https://github.com/minhtritt1996/picasso-linux/releases/tag/v2026.11.21-boot223). [Source credits](sources.md) and [license](../LICENSE).

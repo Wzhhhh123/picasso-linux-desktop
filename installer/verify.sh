@@ -10,6 +10,14 @@ test "$(sed -n 's/^PARTUUID=//p' /sys/class/block/sda34/uevent)" = "$3"
 test "$(sed -n 's/^PARTUUID=//p' /sys/class/block/sde55/uevent)" = "$4"
 test "$(cat /sys/kernel/rcu_stall_count)" = 0
 test "$(cat /sys/fs/ext4/sda34/errors_count)" = 0
+# A driver hang may recover without incrementing rcu_stall_count. Stop the
+# verification chain on an observed lockup rather than suggesting a flash.
+ring=$(dmesg)
+if printf '%s\n' "$ring" |grep -Eiq 'hangcheck detected gpu lockup|gpu fault|gmu fault|soft lockup|hard lockup|watchdog: bug|blocked for more than'; then
+    echo 'Kernel lockup or graphics fault recorded. Save your work and check docs/recovery.md.' >&2
+    exit 1
+fi
+unset ring
 grep -q '^/dev/sda34 / ext4 rw,' /proc/mounts
 for b in /sys/class/block/sd*[0-9];do
     [ "$b" = /sys/class/block/sda34 ] || test "$(cat "$b/ro")" = 1

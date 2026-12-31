@@ -8,7 +8,7 @@ from .artifacts import Stop, require
 from .transport import Remote, boot_once, load
 from . import workflow as flow
 
-PLAN = """Redmi K30 5G | picasso | 8+128 GiB model with the verified stock partition layout
+PLAN = """Redmi K30 5G | picasso | 8 + 128 GB model with the verified stock partition layout
 No device access in plan mode. No partition changes during prepare, trial, inspect or stage.
   1 prepare          download pinned inputs, generate your USB key and RAM image
   2 trial            fastboot boot, one unlocked device only
@@ -43,6 +43,8 @@ def main(argv=None):
     sub.add_parser("to-fastboot",help="return to fastboot after install or verify")
     sub.add_parser("test-boot",help="temporarily boot the new desktop without flashing boot")
     sub.add_parser("verify",help="check UFS desktop or verify flash read-back")
+    health=sub.add_parser("health",help="sample GNOME and kernel counters over the paired USB link")
+    health.add_argument("--samples",type=int,default=1,help="1 to 720 samples, 10 seconds apart")
     sub.add_parser("flash-boot",help="DESTRUCTIVE: overwrite boot after successful test-boot and verify")
     ssh=sub.add_parser("ssh",help="open the paired USB shell")
     ssh.add_argument("--ram",action="store_true",help="connect to the inspected RAM installer")
@@ -86,6 +88,8 @@ def main(argv=None):
             flow.test_boot(state)
         elif cmd=="verify":
             flow.verify(state)
+        elif cmd=="health":
+            flow.health(state,args.samples)
         elif cmd=="flash-boot":
             flow.flash(state)
         elif cmd=="ssh":

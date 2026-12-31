@@ -26,6 +26,8 @@
 | [OpenAI Codex](https://developers.openai.com/codex/app/) 与 [CC Switch](https://github.com/farion1231/cc-switch) | 可选独立安装。遵守各自软件和服务条款，源码包不附带 DEB、AppImage、账号或密钥 |
 | [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools) | 电脑端用户另行安装，使用 fastboot 设备查询、试启动和经确认的 boot 写入 |
 
+[独立实验内核 r1](kernel.md) 使用同一份上游源码、设备补丁和从 boot223 读取的配置。附带的 [Kryo 修订版匹配补丁](../tools/kryo-silver.patch) 只修改 Linux 内核源文件，适用 [GPL-2.0-only](../tools/COPYING.kernel)。安装器仍使用原版内核。
+
 ## 固件与数据边界
 
 [安装前检查](../installer/check-firmware.sh) 核对传感器、蓝牙、DSP 和 modem 依赖。[LP 解析器](../overlay/sbin/picasso-lp) 只接受匹配的线性分区，核对主备元数据和校验和。目标机从自己的只读 vendor 分区提取并校验 GPU 固件，从自己的原厂 boot 读取 FW01。另有少量依赖来自用户下载的上游 boot223 归档。modem、DSP 与蓝牙分区按只读方式使用，运行时需要的校准副本和临时 modem 文件放入 tmpfs。

@@ -141,6 +141,16 @@ class Safety(unittest.TestCase):
             with self.assertRaises(files.Stop):flow.flash(st)
             run.assert_called_once_with(["fake","-s","test","flash","boot",flow.UFS],timeout=180)
 
+    def test_failed_reverification_invalidates_old_result(self):
+        st=state()
+        st.update(installed=True,verified=st["desktop_sha"],tested=st["desktop_sha"],
+                  test_boot_id=str(uuid.uuid4()),battery=70)
+        with patch.object(flow,"Remote",side_effect=files.Stop("USB dropped")),patch.object(flow,"save") as save:
+            with self.assertRaises(files.Stop):flow.verify(st)
+            self.assertNotIn("verified",st)
+            save.assert_called_once()
+            with self.assertRaises(files.Stop):flow.flash(st)
+
     def test_verify_requires_new_boot_and_digest(self):
         st=state()
         st.update(installed=True,verified=st["desktop_sha"],tested=st["desktop_sha"],
@@ -159,6 +169,46 @@ class Safety(unittest.TestCase):
             flow.verify(st)
             self.assertEqual(st["readback"],st["desktop_sha"])
             save.assert_called_once()
+
+class Health(unittest.TestCase):
+    def sample(self,tag=None,**extra):
+        values={k:0 for k in flow.COUNTERS}
+        values.update(boot_id=tag or str(uuid.uuid4()),gnome=1,soc_mc=40000,battery=62)
+        values.update(extra)
+        return "\n".join(f"{k}={v}" for k,v in values.items())
+
+    def test_numbers_only(self):
+        tag=str(uuid.uuid4())
+        boot_id,values=flow.health_sample(self.sample(tag,deauth=7))
+        self.assertEqual(boot_id,tag)
+        self.assertEqual(values["deauth"],7)
+        self.assertNotIn("boot_id",values)
+        for raw in (self.sample(tag,device="example"),self.sample(tag,gnome=2),self.sample(tag,mem_mib=-1),
+                    self.sample(tag,battery=110),self.sample(tag,stuck="hello"),self.sample("bad")):
+            with self.assertRaises(files.Stop):flow.health_sample(raw)
+
+    def test_observation_is_read_only_and_stops_on_errors(self):
+        st=state()
+        st.update(installed=True,tested=st["desktop_sha"])
+        tag=str(uuid.uuid4())
+        ok=self.sample(tag,bt_inputs=2,deauth=10)
+        with patch.object(flow,"Remote") as constructor,patch.object(flow.time,"sleep") as sleep,\
+                patch.object(flow,"save",side_effect=AssertionError):
+            for n in (0,721):
+                with self.assertRaises(files.Stop):flow.health(st,n)
+            constructor.assert_not_called()
+            remote=constructor.return_value
+            remote.text.side_effect=[ok,ok]
+            with contextlib.redirect_stdout(io.StringIO()) as output:flow.health(st,2)
+            self.assertNotIn(tag,output.getvalue())
+            sleep.assert_called_once_with(10)
+            for item in (self.sample(),self.sample(tag,gnome=0),self.sample(tag,gpu=1),
+                         self.sample(tag,ext=1),self.sample(tag,stuck=1),self.sample(tag,rcu=1)):
+                remote.text.side_effect=[ok,item]
+                with self.assertRaises(files.Stop):flow.health(st,3)
+            for call in remote.text.call_args_list:
+                self.assertEqual(call.args,("sh -s",))
+                self.assertEqual(call.kwargs["data"],boot.script("health.sh"))
 
 class Pairing(unittest.TestCase):
     def test_fastboot(self):

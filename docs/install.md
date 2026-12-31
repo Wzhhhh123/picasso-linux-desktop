@@ -7,6 +7,18 @@
 
 ## 1. 检查手机、备份和电脑
 
+在 [Releases](https://github.com/Wzhhhh123/picasso-linux-desktop/releases) 选择同一版本的附加安装 ZIP 和同名 `.sha256`，两者放在一个空目录中。**本项目 ZIP 是电脑端工具，不可直接刷入。** 用下载页展示的 SHA-256 一起核对，匹配后解压。GitHub 自动生成的 `Source code` 归档使用另一种打包方式，不适用此校验文件。
+
+Windows 在下载目录执行以下命令，确保仅放一对文件。Linux 可用 `sha256sum -c picasso-linux-desktop-*.zip.sha256`。
+
+```powershell
+$zip = @(Get-ChildItem -File 'picasso-linux-desktop-*.zip')
+if ($zip.Count -ne 1) { throw 'Expected one installer ZIP' }
+$expected = ((Get-Content -LiteralPath ($zip[0].FullName + '.sha256') -Raw) -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath . -ErrorAction Stop
+```
+
 - 仅适用 **Redmi K30 5G 标准版 8 + 128 GB**。核对包装、机型、容量和 `fastboot getvar product`，不要仅凭相同 SoC 或代号判断。
 - Bootloader 已解锁，可进入传统 fastboot 并允许 `fastboot boot`。不支持 fastbootd。解锁通常会清空手机，这里不执行解锁。
 - 保留完整原厂 GPT、super 内的 vendor 和 odm、persist、modem、dsp、蓝牙等分区。Android 无法启动时也要有完整厂商固件。重分区、损坏、替换动态分区、仅剩 fastboot 且 vendor 也被擦掉的手机可能无法安装。
@@ -47,6 +59,8 @@ python picasso.py prepare --ram-only
 首次会生成仅本次使用的 Ed25519 客户端密钥，并下载已固定 SHA-256 的 boot223 镜像、Alpine minirootfs 及 Dropbear 依赖。在本地重打包、解包回读并核对 DTB 中的 initrd 地址。再次执行会核对现有文件，保留原来的配对。
 
 `.local/client` 是免口令的 root 登录密钥。项目目录仅允许自己访问，建议启用电脑全盘加密。`.local/` 内还有设备绑定、主机公钥、原 boot、两个专用镜像和软件缓存。不要上传、同步、截图或把这个目录交给别人。
+
+电脑对已知长度的大文件尝试分段下载，最多三个并行请求，每段 2 MiB。HTTP 范围和长度必须匹配，最终按整个文件校验 SHA-256。如果服务器不支持分段，工具会尝试普通 HTTPS 下载。遇到中断时可重新运行 `prepare`，已经校验完成的文件会复用，未完成的单个文件会重新下载。
 
 如需在电脑端优先采用清华 Alpine 镜像，Windows PowerShell 运行 `$env:PICASSO_MIRROR = 'tuna'`，Linux 运行 `export PICASSO_MIRROR=tuna`。仍会校验固定文件和 Alpine 签名。其他站点需能访问 GitHub、kernel.org 和 GNOME 等上游。下载超时或内容更新请见 [故障处理](recovery.md)，不要删掉校验。
 
@@ -123,7 +137,13 @@ python picasso.py verify
 python picasso.py ssh
 ```
 
-SSH 里用 `exit` 退出。检查屏幕点击、双指缩放、四方向、Wi-Fi、键鼠、USB 重连、终端和图形负载。运行一段时间，保存和备份文件。`verify` 检查 GNOME 会话、GPU 自检、设备节点、SSH 配置和分区身份，**不能保证长时间稳定**。如果实际卡死或触控不工作，先不要刷 boot。
+SSH 里用 `exit` 退出。检查屏幕点击、双指缩放、四方向、Wi-Fi、键鼠、USB 重连、终端和图形负载。运行一段时间，保存和备份文件。`verify` 检查 GNOME 会话、GPU 自检及阻塞告警、设备节点、SSH 配置和分区身份。再次验证若中断或失败，先前的试启动验证会失效。通过验证也**不能保证长时间稳定**。如果实际卡死或触控不工作，先不要刷 boot。
+
+建议在电脑上另开一个窗口执行下面的可选检查，然后在手机上进行日常触摸、键鼠、切换应用和背光测试。输出每约 10 秒更新一次。只做一次检查可省略 `--samples 60`。只读采样不会开启后台服务。发现内核、显卡或桌面异常时请先保存工作，参考[指标说明](validation.md)。
+
+```console
+python picasso.py health --samples 60
+```
 
 ## 7. 有条件地写入 boot
 

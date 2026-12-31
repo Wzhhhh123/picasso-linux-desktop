@@ -16,6 +16,62 @@ BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/"src"))
 from picasso import apps,artifacts as a,boot,packages as pkg
 
+class Response(io.BytesIO):
+    def __init__(self,data,status=206,headers=None):
+        super().__init__(data)
+        self.status=status
+        self.headers=headers or {}
+        self.url="https://example.invalid/sample"
+
+class Transfers(unittest.TestCase):
+    def test_range_reassembly_and_redirect(self):
+        data=bytes(range(41))
+        class Local:
+            @property
+            def opener(self):return self
+            def open(self,request,timeout):
+                first,last=map(int,request.get_header("Range").removeprefix("bytes=").split("-"))
+                return Response(data[first:last+1],headers={"Content-Range":f"bytes {first}-{last}/41"})
+        with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader",Local()):
+            p=Path(d)/"temp"
+            self.assertTrue(a.ranged(p,"https://example.invalid/release",len(data),chunk=7))
+            self.assertEqual(p.read_bytes(),data)
+            with self.assertRaises(a.Stop):a.ranged(p,"http://example.invalid/release",len(data))
+            with self.assertRaises(a.Stop):
+                a.SecureRedirect().redirect_request(None,None,302,"",{},"http://example.invalid/")
+
+    def test_bad_ranges_never_accepted(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader") as net:
+            p=Path(d)/"temp"
+            for data,status,headers in ((b"abc",200,{}),(b"abc",206,{}),
+                                         (b"ab",206,{"Content-Range":"bytes 0-2/3"}),
+                                         (b"abcd",206,{"Content-Range":"bytes 0-2/3"}),
+                                         (b"abc",206,{"Content-Range":"bytes 0-2/4"}),
+                                         (b"abc",206,{"Content-Range":"bytes 0-2/3","Content-Encoding":"gzip"})):
+                net.opener.open.return_value=Response(data,status,headers)
+                self.assertFalse(a.ranged(p,"https://example.invalid/file",3,chunk=3))
+
+    def test_regular_download_bounds(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(a,"_downloader") as net:
+            p=Path(d)/"temp"
+            for data,status,headers,expected in ((b"abc",200,{},True),(b"abcd",200,{},False),
+                                                (b"abc",206,{},False),(b"a",200,{"Content-Length":"2"},False),
+                                                (b"abc",200,{"Content-Length":"3"},True)):
+                net.opener.open.return_value=Response(data,status,headers)
+                self.assertEqual(a.retrieve(p,"https://example.invalid/file",3),expected)
+
+    def test_pinned_release_must_match_hash(self):
+        digest=a.sha(b"abc")
+        with tempfile.TemporaryDirectory() as d,patch.dict(a.LARGE_INPUTS,{digest:3}),patch.object(a,"_downloader") as net,\
+             patch.object(a.shutil,"which",return_value=None):
+            p=Path(d)/"file"
+            net.opener.open.return_value=Response(b"xyz",headers={"Content-Range":"bytes 0-2/3"})
+            with self.assertRaises(a.Stop):a.fetch(p,"https://example.invalid/file",digest)
+            self.assertFalse(p.exists())
+            self.assertFalse(list(Path(d).glob("*.part")))
+            net.opener.open.return_value=Response(b"abc",headers={"Content-Range":"bytes 0-2/3"})
+            self.assertEqual(a.fetch(p,"https://example.invalid/file",digest).read_bytes(),b"abc")
+
 class Inputs(unittest.TestCase):
     def test_hashes_and_urls(self):
         for group in (a.INPUTS,apps.INPUTS):
@@ -24,6 +80,23 @@ class Inputs(unittest.TestCase):
                 self.assertTrue(url.startswith("https://"))
         for sha,url in apps.INPUTS.values():
             self.assertIn(sha,boot.script("apps.sh").decode())
+
+    def test_official_app_fallback_keeps_the_digest(self):
+        checksum,url=apps.INPUTS["codex.deb"]
+        self.assertIn("chatgpt_26.1218.102019_arm64.deb",url)
+        with tempfile.TemporaryDirectory() as d,patch.object(apps,"CACHE",Path(d)),patch.object(apps,"fetch") as fetch:
+            target=Path(d)/"apps/codex.deb"
+            fetch.side_effect=[a.Stop("first unavailable"),target]
+            self.assertEqual(apps.resolve("codex.deb",None),target)
+            self.assertEqual(fetch.call_args_list[0].args,(target,url,checksum))
+            self.assertEqual(fetch.call_args_list[1].args,(target,apps.ALTERNATE["codex.deb"],checksum))
+            target.parent.mkdir()
+            target.write_bytes(b"different")
+            fetch.reset_mock()
+            fetch.side_effect=a.Stop("existing file mismatch")
+            with self.assertRaises(a.Stop):apps.resolve("codex.deb",None)
+            self.assertEqual(fetch.call_count,1)
+            self.assertEqual(target.read_bytes(),b"different")
 
     def test_cached_input_mismatch_is_fatal(self):
         with tempfile.TemporaryDirectory() as root:
@@ -54,6 +127,21 @@ class Inputs(unittest.TestCase):
                         plan.replace("b+pkg","missing"),plan.replace("a-pkg","b+pkg"),
                         plan.replace("1/2","2/2"),plan.replace("Installing","Removing")):
                 with self.assertRaises(a.Stop):pkg.selection(bad,idx)
+
+    def test_only_named_overlay_files_are_shipped(self):
+        expected={f"{folder}/{name}" for folder,names in pkg.OVERLAY.items() for name in names.split()}
+        self.assertEqual(set(pkg.overlay_files(*pkg.OVERLAY)),expected)
+        with tempfile.TemporaryDirectory() as d,patch.object(pkg,"BASE",Path(d).resolve()):
+            sample=Path(d)/"overlay/apps"
+            sample.mkdir(parents=True)
+            for name in pkg.OVERLAY["apps"].split():
+                (sample/name).write_bytes(b"demo")
+            for name in (".env","notes.md","launcher.py.bak","Thumbs.db"):
+                (sample/name).write_bytes(b"personal")
+            self.assertEqual(set(pkg.overlay_files("apps")),{n for n in expected if n.startswith("apps/")})
+            (sample/"launcher.py").unlink()
+            with self.assertRaises(a.Stop):pkg.overlay_files("apps")
+            with self.assertRaises(a.Stop):pkg.overlay_files("../apps")
 
     def test_paths_and_tar(self):
         for path in ("../evil","folder/name","!event","x;",".."):

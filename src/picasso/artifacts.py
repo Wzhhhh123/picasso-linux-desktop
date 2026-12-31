@@ -1,6 +1,11 @@
 """Pinned build inputs. All personal state and downloaded files stay outside git."""
 from __future__ import annotations
 import hashlib
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from http.client import HTTPException
+import threading
+import time
+from urllib.request import Request, HTTPRedirectHandler, build_opener
 import os
 from pathlib import Path
 import shutil
@@ -59,6 +64,112 @@ def atomic(path: Path, data: bytes):
             raise
     temp.replace(path)
 
+# Transfer sizes for the large, SHA-256 pinned inputs. The digest remains
+# authoritative. Signed-release redirect URLs live only in this process.
+LARGE_INPUTS = {
+    INPUTS["boot223.img"][0]: 22_358_016,
+    INPUTS["linux-7.3.5.tar.xz"][0]: 162_459_524,
+    "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2": 29_936_675,
+    "be179215950e1c96131a7162ba186b6fffef2b49d6944915d8ada365e7f59989": 104_909_320,
+    "d4ff99652f15abe1568dbf296e83f65ed5098fdb70950005725a44de2df73965": 526_147_590,
+}
+
+class SecureRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require(urlparse(newurl).scheme=="https","Unencrypted download redirect refused")
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+class DownloadLocal(threading.local):
+    @property
+    def opener(self):
+        if not hasattr(self,"_opener"):
+            self._opener=build_opener(SecureRedirect())
+        return self._opener
+
+_downloader=DownloadLocal()
+
+def retrieve(path, url, limit):
+    """Use the system HTTPS settings, reject oversized or truncated files."""
+    require(urlparse(url).scheme=="https","HTTPS required")
+    headers={"User-Agent":"PicassoLinux-SourceFetcher/1","Accept-Encoding":"identity"}
+    if url.startswith("https://api.github.com/"):
+        headers["Accept"]="application/octet-stream"
+    try:
+        with _downloader.opener.open(Request(url,headers=headers),timeout=30) as res:
+            if res.status!=200 or urlparse(res.url).scheme!="https":
+                return False
+            length=int(res.headers.get("Content-Length","-1"))
+            if length>limit or length==0 or length < -1:
+                return False
+            used=0
+            with path.open("wb") as dest:
+                while True:
+                    part=res.read(min(limit-used+1,256*1024))
+                    if not part:break
+                    used+=len(part)
+                    if used>limit:return False
+                    dest.write(part)
+        return used>0 and length in (-1,used)
+    except (OSError,HTTPException,Stop,ValueError):
+        return False
+
+def ranged(path, url, size, *, chunk=2*1024*1024):
+    """Bounded requests for slow release/CDN links. Check each HTTP range.
+    Caller still has to verify the final SHA-256 before installing the file.
+    """
+    require(0 < chunk <= 8*1024*1024 and 0 < size <= 650_000_000, "Bad chunked input size")
+    require(urlparse(url).scheme=="https","HTTPS required")
+    errors=(OSError,HTTPException,Stop,ValueError)
+    def block(uri,start):
+        last=min(start+chunk,size)-1
+        headers={"Accept":"application/octet-stream","Accept-Encoding":"identity",
+                 "User-Agent":"PicassoLinux-SourceFetcher/1","Range":f"bytes={start}-{last}"}
+        for attempt in range(3):
+            try:
+                request=Request(uri,headers=headers)
+                with _downloader.opener.open(request,timeout=28) as res:
+                    require(res.status==206 and urlparse(res.url).scheme=="https","No HTTPS range support")
+                    require(res.headers.get("Content-Range")==f"bytes {start}-{last}/{size}",
+                            "Wrong HTTP range or changed asset")
+                    require(res.headers.get("Content-Encoding","identity").lower()=="identity",
+                            "Unexpected content encoding")
+                    payload=res.read(last-start+2)
+                    require(len(payload)==last-start+1,"Incomplete HTTP range")
+                    return res.url,payload
+            except Stop:
+                raise
+            except errors:
+                if attempt==2:raise
+                time.sleep(1+attempt)
+    try:
+        direct,first=block(url,0)
+        with path.open("wb") as out, ThreadPoolExecutor(max_workers=3) as pool:
+            out.write(first)
+            it=iter(range(chunk,size,chunk))
+            current={}
+            total=len(first)
+            while True:
+                while len(current)<3:
+                    off=next(it,None)
+                    if off is None:break
+                    current[pool.submit(block,direct,off)]=off
+                if not current:break
+                done,_=wait(current,return_when=FIRST_COMPLETED)
+                for fut in done:
+                    pos=current.pop(fut)
+                    _,data=fut.result()
+                    out.seek(pos)
+                    out.write(data)
+                    total+=len(data)
+                    if total//(20*1024*1024)!=(total-len(data))//(20*1024*1024) or total==size:
+                        print(f"  {total//1048576}/{size//1048576} MiB received",flush=True)
+        return total==size and path.stat().st_size==size
+    except errors:
+        # Fall back to ordinary curl or the next pinned URL, never to an
+        # unverified file. Do not echo expiring CDN links from exceptions.
+        return False
+
+
 def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
     path = Path(path)
     require(urlparse(url).scheme == "https", "Only HTTPS sources are accepted")
@@ -68,7 +179,6 @@ def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
         return path
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     curl = shutil.which("curl.exe" if os.name == "nt" else "curl")
-    require(curl, "Install curl and make it available in PATH")
     fd, name = tempfile.mkstemp(dir=path.parent, suffix=".part")
     os.close(fd)
     tmp = Path(name)
@@ -83,6 +193,19 @@ def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
                            for mirror in ("mirrors.tuna.tsinghua.edu.cn", "mirrors.aliyun.com")]
             if os.environ.get("PICASSO_MIRROR") == "tuna":
                 candidates = [candidates[1],candidates[2],candidates[0]]
+        size=LARGE_INPUTS.get(expected)
+        if size:
+            require(size<=limit, "File larger than download limit")
+            for site in candidates:
+                if ranged(tmp,site,size) and digest(tmp)==expected:
+                    tmp.replace(path)
+                    return path
+        else:
+            for site in candidates:
+                if retrieve(tmp,site,limit) and (not expected or digest(tmp)==expected):
+                    tmp.replace(path)
+                    return path
+        require(curl, "HTTPS download failed. Install curl for the fallback.")
         for site in candidates:
             headers = ["-H","Accept: application/octet-stream"] if site.startswith("https://api.github.com/") else []
             r = subprocess.run([curl, "-q", *headers, "--proto", "=https", "--proto-redir", "=https",
