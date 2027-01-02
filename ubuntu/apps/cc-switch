@@ -1,0 +1,9 @@
+#!/bin/sh
+# Use the package's verified ARM64 binary with Ubuntu's GTK and WebKit.
+set -eu
+test "$(id -u)" = 1000 && test "$(id -un)" = picasso || exit 1
+test -n "${DBUS_SESSION_BUS_ADDRESS:-}"
+umask 077
+export GDK_BACKEND=wayland
+export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+exec /usr/local/libexec/picasso/cc-switch

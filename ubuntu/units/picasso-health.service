@@ -1,0 +1,14 @@
+[Unit]
+Description=Picasso desktop and kernel liveness monitor
+BindsTo=picasso-watchdog.service
+After=local-fs.target picasso-watchdog.service
+ConditionPathExists=/sys/bus/platform/devices/17c10000.watchdog
+ConditionPathExists=!/etc/picasso-health.disabled
+ConditionPathExists=!/etc/picasso-watchdog.disabled
+[Service]
+ExecStart=/usr/local/sbin/picasso-health
+Restart=on-failure
+RestartSec=10
+Nice=5
+[Install]
+WantedBy=multi-user.target

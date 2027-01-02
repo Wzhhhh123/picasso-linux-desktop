@@ -1,0 +1,5 @@
+b1b6fca3f7ed86db971c073352a6741f1f60f4a94eeb2c1eb0aca8a7e4b11660  pool/main/a/audit/libaudit-common_3.1.2-2.1ubuntu0.1_all.deb
+0230419be4e85736d7bb45f981f08d1eb62cd9c37f386bccec6d6a42a882a56d  pool/main/a/audit/libaudit1_3.1.2-2.1ubuntu0.1_arm64.deb
+ca6acc379fab8b8e91d97b60293e8267a6c625d488cbd3f3cfb22aa3f7ccd258  pool/main/s/shadow/login_4.13+dfsg1-4ubuntu3.4_arm64.deb
+2f34eeff8390ea6454c6ebcce93553fb6b2a505ae75694abd43f3b29cafc7b47  pool/main/s/shadow/passwd_4.13+dfsg1-4ubuntu3.4_arm64.deb
+615f7cd4df806ad057c15000fbe676af9067e9adecbb0b02c80185a1440f8f08  pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_arm64.deb

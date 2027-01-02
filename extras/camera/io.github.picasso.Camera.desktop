@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Picasso Camera
+Name[zh_CN]=随手拍
+GenericName=Still camera
+GenericName[zh_CN]=相机
+Comment=Capture a still photo and choose whether to save it
+Comment[zh_CN]=轻触拍摄，预览后选择是否保存
+Exec=/usr/local/bin/picasso-camera
+TryExec=/usr/local/bin/picasso-camera
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;Photography;GTK;
+StartupNotify=true
+Keywords=Camera;Photo;Picasso;Lens;
+Keywords[zh_CN]=相机;拍照;镜头;照片;
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Test bars (no camera)
+Name[zh_CN]=查看模拟色条（不启用摄像头）
+Exec=/usr/local/bin/picasso-camera --demo

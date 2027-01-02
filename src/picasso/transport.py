@@ -1,12 +1,14 @@
 """USB-only first pairing and SSH. No fallback to a LAN address."""
 from __future__ import annotations
 import json
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess as sp
+import sys
 import time
 from .artifacts import BASE, PRIVATE, Stop, atomic, digest, require, sha
 from .boot import key_line
@@ -16,6 +18,33 @@ KEY = PRIVATE / "client"
 BACKUP = PRIVATE / "original-boot.img"
 RAM = PRIVATE / "trial.img"
 UFS = PRIVATE / "desktop.img"
+
+@contextmanager
+def operation_lock(*, preparing=False):
+    """Protect a pairing from concurrent state transitions across terminals."""
+    if preparing:
+        PRIVATE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(PRIVATE.is_dir() and not PRIVATE.is_symlink(),
+            "Run prepare in a private directory first. Never share .local.")
+    if os.name!="nt":
+        require(PRIVATE.stat().st_uid==os.getuid(),"Wrong owner of .local")
+    path=PRIVATE/"operation.lock"
+    require(not path.is_symlink() and (not path.exists() or path.is_file()),
+            "Expected a local installer lock file")
+    # Never unlink a lock while other processes may be opening it. Closing
+    # this descriptor releases the OS lock, including after a crashed client.
+    with path.open("a+b") as f:
+        try:
+            if os.name=="nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(),fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise Stop("Cannot lock .local. Wait for any other installer or health check to exit.") from e
+        yield
 
 def run(args, *, timeout=60, data=None, source=None, sink=None):
     r = sp.run([str(x) for x in args], stdin=source if source is not None else
@@ -37,9 +66,20 @@ def executable(name):
 def save(state):
     atomic(STATE,(json.dumps(state,indent=2,sort_keys=True)+"\n").encode())
 
+def require_verified_desktop(state):
+    """An earlier trial cannot authorize add-ons after an attempted boot write."""
+    expected = state.get("desktop_sha")
+    require(state.get("installed") and expected and state.get("verified")==state.get("tested")==expected,
+            "Verify the installed desktop first")
+    if state.get("flash_attempt") or state.get("flashed"):
+        require(state.get("flash_attempt") and state.get("flashed") and state.get("readback")==expected,
+                "Run verify after flashing boot to check the running desktop and read back the image")
+
 def load():
     require(STATE.is_file(),"Run prepare first. Keep the generated .local directory private.")
     state = json.loads(STATE.read_text(encoding="utf8"))
+    require(isinstance(state,dict) and state.get("system","alpine") in ("alpine","ubuntu"),
+            "Unknown system in device.json")
     require(re.fullmatch("[a-f0-9]{32}",state["installer"]), "Invalid local state")
     require(KEY.is_file() and not KEY.is_symlink(), "Pairing key missing")
     for k in ("part","boot_id","boot_part","filesystem","test_boot_id","staged"):
@@ -94,6 +134,7 @@ def fastboot_identity(state, *, flash=False):
     if flash:
         require("unit" in state,"First boot the trial image")
         require(int(var("partition-size:boot"),0) == 134217728,"Boot size mismatch")
+        require(var("battery-soc-ok") == "yes","Bootloader reports insufficient battery for flashing")
     return args, tag
 
 def boot_once(state, persistent=False):
@@ -168,6 +209,44 @@ def usb_link(need_key):
         return int(matches[0]),report
     return linux_link(need_key)
 
+def ssh_options(hosts, alias, connect_timeout=8):
+    require(hosts.is_file() and not hosts.is_symlink(), "Missing verified USB host key")
+    known = hosts.as_posix()
+    require(not any(x in known for x in ('"',"\n","\r","%","$")), "Move the project to a simpler path")
+    return [executable("ssh"),"-F","none","-o","BatchMode=yes","-o","IdentityAgent=none",
+            "-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no",
+            "-o","HostKeyAlias="+alias,"-o",'UserKnownHostsFile="'+known+'"',
+            "-o","GlobalKnownHostsFile=none","-o","ConnectTimeout="+str(connect_timeout),
+            "-o","ServerAliveInterval=10","-o","ServerAliveCountMax=5","-i",str(KEY)]
+
+
+def serial_shell(state):
+    """Allow a single interactive recovery session, never a write workflow."""
+    require(state.get("system")=="ubuntu" and state.get("installed"),
+            "Serial recovery requires a previously paired Ubuntu installation")
+    require(re.fullmatch("[a-f0-9]{32}", state["installer"]), "Invalid installation ID")
+    host = PRIVATE/"ufs.hosts"
+    args = ssh_options(host, "picasso-ufs", 35)
+    require(host.read_text(encoding="ascii").strip()=="picasso-ufs "+key_line(state["ufs_key"]),
+            "Mismatched USB host key. No automatic pairing in serial mode.")
+    if os.name == "nt":
+        proxy = "pwsh.exe -NoLogo -NoProfile -NonInteractive -File ./serial.ps1"
+        executable("pwsh.exe")
+    else:
+        proxy = "python3 -IB ./serial-linux.py"
+        executable("python3")
+    folder = BASE/"installer"
+    bridge = folder/proxy.split()[-1]
+    require(bridge.is_file() and not bridge.is_symlink() and folder.resolve()==folder,
+            "Missing or linked serial bridge")
+    args.extend(["-o", "ProxyCommand="+proxy])
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        args.append("-t")
+    args.extend(["root@picasso-ufs", 'test -s /etc/picasso-ubuntu && test -s /etc/picasso-root && '
+                 'test "$(cat /etc/picasso-install)" = '+state["installer"]+' && exec /bin/bash -l'])
+    return sp.call(args, cwd=folder)
+
+
 class Remote:
     def __init__(self,state,mode="ram",*,pair=False):
         require(mode in ("ram","ufs") and (not pair or mode=="ram"),"Invalid transport")
@@ -178,16 +257,11 @@ class Remote:
         if pair:
             pub = parse_report(report,state["installer"])
             atomic(self.hosts,(alias+" "+pub+"\n").encode())
-        require(self.hosts.is_file(), "Missing verified USB host key")
-        known = self.hosts.as_posix()
-        require(not any(x in known for x in ('"',"\n","\r","%","$")),"Move the project to a simpler path")
-        self.args = [executable("ssh"),"-F","none","-o","BatchMode=yes","-o","IdentityAgent=none",
-                     "-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no",
-                     "-o","HostKeyAlias="+alias,"-o",'UserKnownHostsFile="'+known+'"',
-                     "-o","GlobalKnownHostsFile=none","-o","ConnectTimeout=8","-o","ServerAliveInterval=10",
-                     "-o","ServerAliveCountMax=5","-i",str(KEY),"root@fe80::7250%"+str(idx)]
+        self.args = ssh_options(self.hosts,alias)+["root@fe80::7250%"+str(idx)]
         marker = "test \"$(cat /etc/picasso-install)\" = "+state["installer"]
         marker += " && test -e /run/picasso-ram-only" if mode=="ram" else " && test -f /etc/picasso-root"
+        if mode == "ufs":
+            marker += " && test -s /etc/picasso-ubuntu" if state.get("system") == "ubuntu" else " && test -e /etc/alpine-release"
         self.call(marker)
     def call(self,cmd,**kw):
         return run([*self.args,cmd],**kw)

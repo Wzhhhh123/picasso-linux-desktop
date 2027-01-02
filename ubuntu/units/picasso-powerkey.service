@@ -1,0 +1,10 @@
+[Unit]
+Description=Picasso power button and backlight
+After=picasso-early.service
+ConditionPathExists=/sys/class/backlight/backlight
+[Service]
+ExecStart=/usr/local/sbin/picasso-powerkey
+Restart=on-failure
+RestartSec=4
+[Install]
+WantedBy=multi-user.target

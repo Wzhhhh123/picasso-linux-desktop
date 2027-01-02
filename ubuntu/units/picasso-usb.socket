@@ -1,0 +1,17 @@
+[Unit]
+Description=Picasso USB recovery SSH (only the USB gadget)
+DefaultDependencies=no
+Requires=picasso-usb.service
+After=picasso-usb.service
+Before=shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/sys/class/udc/a600000.usb
+[Socket]
+BindToDevice=usb0
+BindIPv6Only=ipv6-only
+ListenStream=[::]:22
+ListenStream=169.254.72.50:22
+ListenStream=10.77.71.2:22
+FreeBind=yes
+Accept=yes
+MaxConnections=12

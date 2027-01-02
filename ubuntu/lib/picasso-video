@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+device=aa00000.video-codec
+driver=/sys/bus/platform/drivers/qcom-venus
+test "$(cat /sys/devices/soc0/soc_id)" = 400
+p=/sys/bus/platform/devices/$device
+for suffix in mdt b00 b01 b02 b03 b04; do
+    test -s "/lib/firmware/qcom/sm7250/xiaomi/picasso/image/venus.$suffix"
+done
+if [ ! -L "$p/driver" ]; then
+    printf '%s' "$device" >"$driver/bind"
+fi
+test "$(readlink -e "$p/driver")" = "$driver"
+for n in $(seq 1 40); do
+    if grep -qsx 'qcom-venus-decoder' /sys/class/video4linux/video*/name; then exit 0; fi
+    sleep 0.25
+done
+echo 'No Venus decoder after firmware bind' >&2
+exit 1

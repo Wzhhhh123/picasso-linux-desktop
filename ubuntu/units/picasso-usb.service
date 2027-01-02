@@ -1,0 +1,14 @@
+[Unit]
+Description=Picasso USB NCM and ACM interfaces
+After=local-fs.target sys-kernel-config.mount systemd-udev-trigger.service
+Requires=sys-kernel-config.mount
+ConditionPathExists=/etc/picasso-root
+ConditionPathExists=/sys/class/udc/a600000.usb
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/picasso-usb
+ExecStartPost=/usr/bin/systemctl --no-block start picasso-usb.socket
+TimeoutStartSec=35
+[Install]
+WantedBy=multi-user.target

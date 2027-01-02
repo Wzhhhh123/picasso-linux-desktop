@@ -22,6 +22,9 @@ CONFIG = "7054fc24b589d69e402d67f67b2e2af015fbab7eb1add36306ccb38834e1f287"
 FW_LEN = 139264
 FW_SIG = bytes.fromhex("0001000000000000773a010000810100")
 PAYLOAD = BASE / "installer"
+BOOT223_RELEASE = "7.3.5-00001-gfdb38e3cdc12-dirty"
+R3_RELEASE = "7.3.5-picasso-r3"
+R3_SHA256 = "f51ea78b70778cf8ce2f66778f262b88c86aaff2ab9297265ef794544f30cb10"
 
 def pad(buf, step):
     return buf + bytes(-len(buf) % step)
@@ -142,7 +145,20 @@ def upstream_files(cache=CACHE):
 def script(name):
     return (PAYLOAD / name).read_text(encoding="utf8").replace("\r\n","\n").encode()
 
-def ramdisk(pub, install_id, fw=None, binding=None, cache=CACHE):
+def storage_check(system, release, binding):
+    """One exact release per ramdisk, including in the failure shell."""
+    data = script("storage.sh")
+    line = b'test "$(uname -r)" = ' + BOOT223_RELEASE.encode() + b"\n"
+    require(data.count(line) == 1, "Unexpected installer release check")
+    if release == BOOT223_RELEASE:
+        return data
+    require(release == R3_RELEASE and system == "ubuntu" and binding,
+            "The alternative kernel requires a paired Ubuntu volume")
+    return data.replace(line, line.replace(BOOT223_RELEASE.encode(), R3_RELEASE.encode()))
+
+def ramdisk(pub, install_id, fw=None, binding=None, cache=CACHE, *, system="alpine", release=BOOT223_RELEASE):
+    require(system in ("alpine", "ubuntu") and (binding or system == "alpine"),
+            "Choose Alpine, or Ubuntu with a verified UFS binding")
     require(re.fullmatch("[0-9a-f]{32}", install_id), "Bad install ID")
     table = {}
     def put(name, data=b"", mode=0o100644, major=0, minor=0):
@@ -190,12 +206,14 @@ def ramdisk(pub, install_id, fw=None, binding=None, cache=CACHE):
     put("usb.sh",script("usb.sh"),0o100755)
     put("sshd.sh",script("ram-sshd.sh"),0o100755)
     put("serial.sh",script("ram-serial.sh"),0o100755)
-    put("storage.sh",script("storage.sh"),0o100755)
+    put("storage.sh",storage_check(system, release, binding),0o100755)
     if binding:
         require(fw and sha(fw) in (FW01,FW03), "Verify touch firmware before building UFS image")
         require(re.fullmatch(r"[a-f0-9-]{36} [a-f0-9-]{36}",binding), "Bad UFS binding")
         put("etc/ufs-binding",(binding+"\n").encode(),0o100600)
-        put("mount-system",script("mount-system.sh"),0o100755)
+        mount = (BASE / "ubuntu" / "mount-system.sh").read_bytes().replace(b"\r\n", b"\n") \
+            if system == "ubuntu" else script("mount-system.sh")
+        put("mount-system",mount,0o100755)
     if fw:
         require(len(fw) == FW_LEN and sha(fw) in (FW01, FW03), "Unknown firmware")
         put("lib/firmware",mode=0o40755)
@@ -209,13 +227,44 @@ def ramdisk(pub, install_id, fw=None, binding=None, cache=CACHE):
         chunks.extend((pad(header.encode(),4),pad(content,4)))
     return pad(b"".join(chunks),512)
 
-def build(dest: Path, pub, install_id, fw=None, binding=None, cache=CACHE):
+def initrd_offset(obj):
+    # Eight bytes for XNUP+length. Each object starts with its own
+    # 24-byte header. Padding applies to payload lengths, not offsets.
+    require(tuple(obj) == OBJECTS, "Wrong XNUP object order")
+    pos = 8
+    for name, data in obj.items():
+        pos += 24
+        if name == "initrd":
+            return pos
+        pos += (len(data)+15) & ~15
+    raise Stop("Missing initrd")
+
+def check_r3(image):
+    require(isinstance(image, bytes) and 20*1024**2 < len(image) < MAX_XNUP
+            and sha(image) == R3_SHA256, "Expected the verified picasso r3 Image")
+    require(image[:2] == b"MZ" and image[56:60] == b"ARM\x64"
+            and image[64:68] == b"PE\0\0"
+            and (b"Linux version " + R3_RELEASE.encode() + b" ") in image,
+            "Expected ARM64 EFI-stub Linux for picasso r3")
+
+def build(dest: Path, pub, install_id, fw=None, binding=None, cache=CACHE, *, system="alpine", r3_image=None):
+    release = BOOT223_RELEASE
+    if r3_image is not None:
+        require(system == "ubuntu" and binding and fw, "Expected paired Ubuntu with panel firmware")
+        check_r3(r3_image)
+        release = R3_RELEASE
     original = pinned("boot223.img",cache).read_bytes()
     prefix, obj, offsets, outer = unpack(original)
-    cpio = ramdisk(pub, install_id, fw, binding, cache)
+    check_dtb(obj, offsets)
+    require(initrd_offset(obj) == offsets["initrd"], "Invalid original initrd offset")
+    cpio = ramdisk(pub, install_id, fw, binding, cache, system=system, release=release)
     ram = gzip.compress(cpio,compresslevel=9,mtime=0)
-    last, address = check_dtb(obj, offsets)
+    if r3_image is not None:
+        obj["Image"] = r3_image
+    address = RAM_BASE + initrd_offset(obj)
     dtb = bytearray(obj["dtb"])
+    first, last = chosen(dtb)
+    struct.pack_into(">Q",dtb,first,address)
     struct.pack_into(">Q",dtb,last,address+len(ram))
     if fw and sha(fw) == FW01:
         ref = ("novatek/"+TOUCH).encode()
@@ -235,7 +284,7 @@ def build(dest: Path, pub, install_id, fw=None, binding=None, cache=CACHE):
     image = bytes(header)+pad(kernel,HEADER)+pad(stub,HEADER)
     newprefix, newobj, newoffsets, newouter = unpack(image)
     require((newprefix, newobj, newouter)==(prefix,obj,outer)
-            and newoffsets["initrd"]==offsets["initrd"] and gzip.decompress(newobj["initrd"])==cpio,
+            and newoffsets["initrd"] == address-RAM_BASE and gzip.decompress(newobj["initrd"])==cpio,
             "Boot image round-trip verification failed")
     check_dtb(newobj, newoffsets)
     require(len(image)<134217728 and len(image)%HEADER==0, "Bad Android image size")

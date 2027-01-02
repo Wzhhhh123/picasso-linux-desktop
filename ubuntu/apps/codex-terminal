@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+test "$(id -u)" = 1000 || exit 1
+mkdir -p "$HOME/Projects"
+exec /usr/bin/gnome-terminal --working-directory="$HOME/Projects" --title=Codex -- /usr/local/bin/codex

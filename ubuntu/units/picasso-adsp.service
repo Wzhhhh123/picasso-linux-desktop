@@ -1,0 +1,15 @@
+[Unit]
+Description=Picasso audio and sensor DSP
+Requires=picasso-radio.service
+After=picasso-radio.service
+ConditionPathExists=/sys/devices/soc0/soc_id
+ConditionPathExists=!/etc/picasso-sensors.disabled
+[Service]
+ExecStart=/usr/local/sbin/picasso-sensors
+ExecStartPost=/usr/local/sbin/picasso-wait-adsp
+ExecStopPost=/bin/rm -f /run/adsp-ready /run/hexagonrpcd.pid
+TimeoutStartSec=55
+TimeoutStopSec=16
+KillMode=control-group
+[Install]
+WantedBy=multi-user.target

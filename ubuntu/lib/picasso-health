@@ -1,0 +1,194 @@
+#!/usr/bin/python3 -I
+"""Detect persistent kernel stalls. No GUI, USB, Bluetooth or LAN dependency."""
+from collections import Counter, deque
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+RUNTIME = Path("/run/picasso-health")
+LAST = Path("/var/lib/picasso/last-stall.json")
+REQUEST = Path("/run/picasso-recovery-request")
+RCU = ("synchronize_rcu", "rcu_exp_wait_wake")
+NET = ("rtnl_lock", "rtnl_getlink")
+KNOWN = RCU + NET + ("hci_get_conn_info", "hci_update_scan_sync", "hidp_session_thread",
+                     "rpmh_write", "icc_set_bw", "msm_gpu", "a6xx_gmu", "drm_atomic",
+                     "ufshcd", "ext4_sync_file", "jbd2_log_wait", "blk_mq_get_tag")
+LIMIT = 120
+
+
+def blocked_threads(proc=Path("/proc")):
+    """Keep thread identity only in memory. Do not log names, arguments or PIDs."""
+    blocked = {}
+    for group in proc.glob("[0-9]*"):
+        try:
+            threads = list((group / "task").iterdir())
+        except OSError:
+            continue
+        for directory in threads:
+            try:
+                fields = (directory / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+                if fields[0] != "D":
+                    continue
+                site = (directory / "wchan").read_text().strip()
+                for prefix in KNOWN:
+                    if site.startswith(prefix):
+                        # stat field 22 is the task start time. Do not confuse PID reuse with persistence.
+                        blocked[(int(directory.name), int(fields[19]), prefix)] = prefix
+                        break
+            except (OSError, ValueError, IndexError):
+                continue
+    return blocked
+
+
+def cpu_counters(interrupts, softirqs):
+    """Require matching, named CPU columns. Hotplug and missing rows are not stalls."""
+    lines, soft = interrupts.splitlines(), softirqs.splitlines()
+    if not lines or not soft:
+        return {}
+    labels = lines[0].split()
+    if not labels or labels != soft[0].split() or len(set(labels)) != len(labels):
+        return {}
+    try:
+        columns = [int(name[3:]) for name in labels if name.startswith("CPU")]
+        timers = next(s.split()[1:len(labels)+1] for s in lines[1:] if s.split()[-1:] == ["arch_timer"])
+        rcu = next(s.split()[1:] for s in soft[1:] if s.split()[:1] == ["RCU:"])
+        if len(columns) != len(labels) or not len(timers) == len(rcu) == len(labels):
+            return {}
+        return {cpu: (int(t), int(r)) for cpu, t, r in zip(columns, timers, rcu)}
+    except (ValueError, StopIteration):
+        return {}
+
+
+def sample():
+    try:
+        cpus = cpu_counters(Path("/proc/interrupts").read_text(), Path("/proc/softirqs").read_text())
+        rcu = int(Path("/sys/kernel/rcu_stall_count").read_text())
+    except (OSError, ValueError):
+        cpus, rcu = {}, None
+    return blocked_threads(), cpus, rcu
+
+
+def deadlock(counts):
+    rcu = sum(counts.get(key, 0) for key in RCU)
+    net = sum(counts.get(key, 0) for key in NET)
+    return rcu >= 1 and net >= 2 and rcu + net >= 4
+
+
+class Detector:
+    """Only independent, sustained evidence may request recovery."""
+    def __init__(self):
+        self.times = {}
+        self.cpu_times = {}
+        self.previous = {}
+        self.last = self.rcu = None
+        self.events = deque()
+        self.warning = False
+
+    def update(self, now, waiting, cpus, rcu):
+        if (self.last is not None and not 0 <= now - self.last <= 30) or (
+                rcu is not None and self.rcu is not None and rcu < self.rcu):
+            self.__init__()
+        self.last = now
+        self.times = {key: self.times.get(key, now) for key in waiting}
+        self.cpu_times = {cpu: self.cpu_times[cpu] if self.previous.get(cpu) == ticks else now
+                          for cpu, ticks in cpus.items()}
+        advancing = any(cpu in self.previous and ticks[0] > self.previous[cpu][0]
+                        for cpu, ticks in cpus.items())
+        self.previous = cpus
+        if rcu is None or not cpus:
+            self.events.clear()
+        elif self.rcu is not None and rcu > self.rcu:
+            self.events.append(now)
+        self.rcu = rcu
+        while self.events and self.events[0] < now - 180:
+            self.events.popleft()
+
+        def persistent(seconds):
+            return Counter(waiting[t] for t, when in self.times.items() if now - when >= seconds)
+        def frozen(seconds):
+            return sorted(c for c, when in self.cpu_times.items() if advancing and now - when >= seconds
+                          and self.events and when <= self.events[-1])
+        reason = None
+        if deadlock(persistent(LIMIT)):
+            reason = "rcu-network"
+        # In tickless idle, a timer can legitimately stop. Require another
+        # active CPU and two distinct new stall reports during this interval.
+        elif (len(self.events) >= 2 and self.events[-1] >= now - 90 and
+              any(self.cpu_times[c] <= self.events[-2] for c in frozen(LIMIT))):
+            reason = "rcu-cpu"
+        warning = deadlock(persistent(20)) or bool(frozen(20))
+        persist = (warning and not self.warning) or bool(reason)
+        self.warning = warning
+        record = dict(uptime_s=int(now), waits=dict(Counter(waiting.values())),
+                      persistent_20s=dict(persistent(20)), rcu_stalls=rcu, frozen_cpus=frozen(20),
+                      recent_rcu_events=len(self.events), action=reason or "none")
+        return reason, record, persist
+
+
+def write(path, record, *, sync=False):
+    temp = path.with_suffix(".next")
+    with temp.open("w") as f:
+        f.write(json.dumps(record, sort_keys=True, separators=(",", ":"))+"\n")
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
+    os.replace(temp, path)
+    if sync:
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def paused():
+    return any(Path(p).exists() for p in ("/run/stopping", "/run/picasso-recovery-paused",
+               "/etc/picasso-health.disabled", "/etc/picasso-watchdog.disabled"))
+
+
+def reboot():
+    try:
+        # No call to sync in this process. Storage and the manager may themselves be blocked.
+        subprocess.run(["/usr/bin/systemctl", "--no-block", "reboot"], timeout=8,
+                       stdin=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("Orderly request did not complete. Watchdog fallback remains armed.", flush=True)
+
+
+def main():
+    os.umask(0o077)
+    if (os.geteuid() != 0 or not Path("/etc/picasso-ubuntu").is_file() or
+            Path("/sys/devices/soc0/soc_id").read_text().strip() != "400" or
+            Path("/sys/firmware/devicetree/base/model").read_bytes().rstrip(b"\0") != b"Xiaomi Redmi K30 5G"):
+        raise SystemExit("Unexpected device or privileges")
+    detector = Detector()
+    while True:
+        values = sample()
+        now = time.monotonic()
+        reason, record, persist = detector.update(now, *values)
+        if paused():
+            detector = Detector()
+            record["action"] = "paused"
+            reason = None
+        write(RUNTIME, record)
+        if reason:
+            # The watchdog can observe this root-only tmpfs record even if
+            # systemd, journal or disk I/O stops answering.
+            write(REQUEST, {"issued": int(now), "reason": reason})
+            print("Sustained kernel stall. Requesting orderly reboot.", reason, flush=True)
+            reboot()
+        if persist:
+            print("Health summary", json.dumps(record, sort_keys=True), flush=True)
+            try:
+                write(LAST, record, sync=True)
+            except OSError:
+                print("Persistent diagnostic unavailable", flush=True)
+        if reason:
+            return
+        time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+#!/bin/bash
+# The serial line only relays authenticated SSH, never a raw root shell.
+umask 077
+serial() {
+    stty raw -echo -ixon -ixoff -opost || return
+    while IFS= read -r -n 32 request; do
+        case "$request" in
+            ''|PICASSO-STATUS)
+                echo 'Redmi K30 5G / picasso Ubuntu Linux'
+                echo 'Active root: PICASSO_LINUX / Ubuntu ext4'
+                uname -r
+                cat /run/host.pub 2>/dev/null
+                if [ -s /run/dropbear-local.pid ]; then echo 'SSH running'; else echo 'SSH pending'; fi
+                echo ;;
+            PICASSO-SSH)
+                echo BEGIN-SSH || return
+                /usr/bin/nc -N 127.0.0.1 2224
+                return ;;
+        esac
+    done
+}
+while [ ! -f /run/stopping ]; do
+    if [ -c /dev/ttyGS0 ]; then serial <>/dev/ttyGS0 >&0 2>/dev/null; fi
+    sleep 1
+done

@@ -5,6 +5,12 @@ set -eu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 test "$(id -u)" = 0
 test -s /etc/picasso-root
+if [ "$#" -ne 0 ]; then
+    test "$#" = 1
+    test "$1" = ubuntu
+    test "$(uname -r)" = 7.3.5-picasso-r3
+    timeout 14 /usr/local/lib/picasso-checks/system.py >/dev/null
+fi
 tr '\000' '\n' </sys/firmware/devicetree/base/compatible |grep -qx 'xiaomi,picasso'
 grep -q '^/dev/sda34 / ext4 rw,' /proc/mounts
 test "$(cat /sys/class/thermal/thermal_zone0/type)" = aoss0-thermal

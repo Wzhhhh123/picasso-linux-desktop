@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 from .artifacts import (BASE, PRIVATE, CACHE, BOOT_INPUTS, INPUTS, Stop, atomic, digest, pinned, require)
-from . import boot, packages
+from . import boot, noble, packages
 from .transport import (BACKUP, STATE, RAM, UFS, Remote, boot_once, check_file, executable,
                         fastboot_identity, load, make_key, public, run, save)
 
@@ -33,6 +33,7 @@ def valid_report(info):
     require(info["part"] != info["boot_part"], "Duplicate partition ID")
     require(re.fullmatch("[0-9a-f]{64}",info["boot_hash"]), "Invalid boot digest")
     require(0<=int(info["battery"])<=100 and -40000<int(info["temp"])<110000, "Bad sensor report")
+    require(2000000<=int(info["voltage_uv"])<=4800000,"Missing or invalid battery voltage")
     return info
 
 def report(remote,state,*,same_boot=False):
@@ -48,24 +49,37 @@ def report(remote,state,*,same_boot=False):
         require(int(info["memory"])>=6600000, "Only the tested 8 GiB RAM model can install")
         require(int(info["battery"])>=50 and 0<int(info["temp"])<55000,
                 "Charge to at least 50% and let the phone cool below 55 C")
+        require(3600000<int(info["voltage_uv"])<=4450000,
+                "Battery voltage outside the installation range. Check the battery and USB power.")
     return info
 
-def prepare(ram_only=False):
+def prepare(ram_only=False, *, ubuntu=False):
     executable("ssh")
+    system = "ubuntu" if ubuntu else "alpine"
     if STATE.exists():
         status=load()
+        require(status.get("system","alpine")==system and
+                (not ubuntu or status.get("release")==noble.TAG),
+                "Use the same OS and release as before, or unpack a separate fresh installer directory.")
         check_file(RAM,status["trial_sha"])
         public()
     else:
         require(not BACKUP.exists() and not UFS.exists() and not RAM.exists(),"Preserve the existing .local folder")
         pub=make_key()
-        status={"installer":secrets.token_hex(16)}
+        status={"installer":secrets.token_hex(16), "system":system}
+        if ubuntu:
+            status["release"]=noble.TAG
         for item in BOOT_INPUTS:
             print("Checking",item,flush=True)
             pinned(item)
         status["trial_sha"]=boot.build(RAM,pub,status["installer"])
         save(status)
     print("Trial image verified. Keep .local private and backed up.")
+    print("Selected desktop:", "Ubuntu 24.04 LTS / picasso r3" if ubuntu else "Alpine 3.25 / boot223")
+    if ubuntu:
+        if not ram_only:
+            noble.assets()
+        return
     if not ram_only:
         for name in INPUTS:
             if name not in BOOT_INPUTS:
@@ -79,6 +93,7 @@ def inspect(state):
     info=report(r,state)
     print("USB paired. Verified picasso and 128 GB layout.")
     print(f"Memory {int(info['memory'])//1024} MiB, battery {info['battery']}%, SoC {int(info['temp'])/1000:.1f} C.")
+    print(f"Battery {int(info['voltage_uv'])/1000000:.3f} V. The gauge does not report cell temperature.")
     if not BACKUP.exists():
         with tempfile.NamedTemporaryFile(dir=PRIVATE,delete=False) as dest:
             tmp=Path(dest.name)
@@ -126,13 +141,29 @@ def stage(state,args):
     require("boot_id" in state and not any(k in state for k in ("write_attempt","installed","staged")),
             "Use inspect in a fresh RAM session first")
     check_file(BACKUP,state["boot_hash"],134217728)
+    ubuntu = state.get("system") == "ubuntu"
+    require(not getattr(args,"ubuntu",False) or ubuntu,"Use prepare --ubuntu in a fresh installer directory")
+    if ubuntu:
+        require(state.get("release")==noble.TAG, "Use the prepared edition of this installer")
+        require(not args.upstream_fw03 and not args.refresh, "Ubuntu supports only FW01 and pinned release inputs")
     fw=firmware(args)
+    if ubuntu:
+        files=noble.sources(fw)
+        inputs=noble.assets()
     r=Remote(state)
     report(r,state,same_boot=True)
     state["filesystem"]=str(uuid.uuid4())
     state["touch"]="FW01" if boot.sha(fw)==boot.FW01 else "FW03"
-    state["desktop_sha"]=boot.build(UFS,public(),state["installer"],fw,state["part"]+" "+state["filesystem"])
+    options={"system":"ubuntu","r3_image":inputs["Image"].read_bytes()} if ubuntu else {}
+    state["desktop_sha"]=boot.build(UFS,public(),state["installer"],fw,state["part"]+" "+state["filesystem"],**options)
     save(state)
+    if ubuntu:
+        pin = noble.assemble(r,state,inputs,files)
+        atomic(PRIVATE/"ufs.hosts",("picasso-ufs "+pin+"\n").encode())
+        state.update(ufs_key=pin,staged=state["boot_id"])
+        save(state)
+        print("Ubuntu prepared in RAM. Storage is still read-only. Back up all files before install.")
+        return
     index=packages.get_indexes(refresh=args.refresh)
     # Check every fixed input before starting the potentially long RAM build.
     sources={phase:packages.source_files(phase) for phase in packages.PHASES}
@@ -191,6 +222,14 @@ def install(state):
     ready=r.text("test -e /run/desktop-ready && test ! -e /run/install-started && "
                  "cat /run/picasso-build/root/setup/host.pub")
     require(boot.key_line(ready)==state["ufs_key"],"Staged host key changed")
+    expected_phase = "ubuntu" if state.get("system")=="ubuntu" else "desktop"
+    require(r.text("cat /run/picasso-build/phase")==expected_phase,"Staged operating system mismatch")
+    if expected_phase=="ubuntu":
+        require(state.get("release")==noble.TAG and state["touch"]=="FW01","Incompatible Ubuntu stage")
+        for name in noble.TOOLS:
+            require(r.text("sha256sum "+BUILD+"/root/setup/"+name).split()[0]==boot.sha(boot.script(name)),
+                    "Ubuntu setup changed since staging")
+    print("Selected system:", state.get("system","alpine"))
     print("WARNING: THIS ERASES ALL userdata (including Android files and apps) on this phone.")
     print("Target: Redmi K30 5G picasso /dev/sda34 114936492032 bytes. No rollback from the boot backup.")
     print("警告：将清空本机 userdata 全部数据。boot 备份无法恢复个人文件。")
@@ -263,36 +302,54 @@ def health(state, samples):
     require(state.get("installed") and state.get("tested") and state["tested"]==state["desktop_sha"],
             "Start your UFS desktop with test-boot first")
     require(1<=samples<=720,"Use 1 to 720 samples")
-    previous_id=None
+    trial=not (state.get("flash_attempt") or state.get("flashed"))
+    previous_id=state.get("test_boot_id") if trial and state.get("verified") else None
+    complete=False
     try:
         remote=Remote(state,"ufs")
         for i in range(samples):
-            raw=remote.text("sh -s",data=boot.script("health.sh"),timeout=16)
+            if state.get("system")=="ubuntu":
+                raw=remote.text("sh -s -- ubuntu",data=boot.script("health.sh"),timeout=24)
+            else:
+                raw=remote.text("sh -s",data=boot.script("health.sh"),timeout=16)
             boot_id,data=health_sample(raw)
-            require(previous_id is None or previous_id==boot_id,"Device restarted during observation")
-            previous_id=boot_id
             print(f"{i+1}/{samples} "+" ".join(f"{k}={v}" for k,v in data.items()),flush=True)
-            require(data["gnome"]==1 and not any(data[x] for x in ("rcu","gpu","stuck","ext")),
-                    "Desktop or kernel warning. Save your work and see docs/recovery.md.")
+            restarted=previous_id is not None and previous_id!=boot_id
+            unhealthy=data["gnome"]!=1 or any(data[x] for x in ("rcu","gpu","stuck","ext"))
+            if restarted or unhealthy:
+                reason="Device restarted" if restarted else "Desktop or kernel warning"
+                raise Stop(reason+". Save your work and see docs/recovery.md before verifying again.")
+            previous_id=boot_id
             if i+1<samples:
-                time.sleep(10)
+                time.sleep(4 if state.get("system")=="ubuntu" else 10)
+        complete=True
     except (OSError,TimeoutError) as e:
         raise Stop("USB observation interrupted. Check the cable and phone before continuing.") from e
+    finally:
+        # The phone's own system check can stop before sending any counters.
+        if not complete and trial and state.pop("verified",None):
+            save(state)
+            print("Trial verification cleared. Investigate the interruption before running verify again.")
 
 def verify(state,*,post=False):
     require(state.get("installed") and state.get("tested")==state["desktop_sha"],"Run test-boot first")
-    # A failed or interrupted new verification must not leave permission
-    # to flash from a previous successful sample of the same test session.
-    if not post and not state.get("flash_attempt") and state.get("verified"):
-        state.pop("verified")
+    # Discard the previous result before opening USB. A failed recheck must
+    # not authorize a flash or an add-on from a stale desktop verification.
+    checking_flash=post or state.get("flash_attempt") or state.get("flashed")
+    if state.pop("readback" if checking_flash else "verified",None):
         save(state)
+    require(not checking_flash or state.get("flash_attempt"),"No recorded boot write attempt")
     r=Remote(state,"ufs")
     args=[state[k] for k in ("filesystem","installer","part","boot_part")]
     require(all(re.fullmatch("[0-9a-f-]{32,36}",v) for v in args),"Bad local installation state")
-    info=parse_values(r.text("sh -s -- "+" ".join(args),data=boot.script("verify.sh"),timeout=50))
+    ubuntu=state.get("system")=="ubuntu"
+    if ubuntu:
+        require(state.get("release")==noble.TAG and state["touch"]=="FW01","Incompatible Ubuntu version")
+    script="noble-verify.sh" if ubuntu else "verify.sh"
+    info=parse_values(r.text("sh -s -- "+" ".join(args),data=boot.script(script),timeout=90 if ubuntu else 50))
     require(info.get("status")=="ufs-gnome-fd620" and re.fullmatch(UUID,info["boot_id"]),"Verification failed")
     require(info["boot_id"]!=state["boot_id"],"Still in the RAM installer")
-    if post or state.get("flash_attempt"):
+    if checking_flash:
         require(state.get("flash_attempt") and info["boot_id"]!=state.get("test_boot_id"),
                 "No new boot since flash")
         check_file(UFS,state["desktop_sha"])
@@ -309,11 +366,12 @@ def verify(state,*,post=False):
         state["test_boot_id"]=info["boot_id"]
         state["battery"]=int(info["battery"])
     save(state)
-    print("UFS, GNOME, FD620, touch input, Wi-Fi and Bluetooth device nodes, SSH and sudo checks passed.")
+    print("UFS, GNOME, FD620, touch controller, Wi-Fi and Bluetooth device nodes, SSH and sudo checks passed.")
     print(f"Uptime {info['uptime']} seconds. Test the actual screen, Wi-Fi and input devices yourself.")
 
 def to_fastboot(state):
     require(state.get("installed") and not state.get("flash_attempt"),"No pending install")
+    ubuntu=state.get("system")=="ubuntu"
     if state.get("tested"):
         require(state.get("verified")==state["desktop_sha"],"Run verify first")
         verify(state)
@@ -321,15 +379,29 @@ def to_fastboot(state):
         r=Remote(state,"ufs")
         cmd="touch /run/request-bootloader && sync && /sbin/reboot"
         confirm("REBOOT picasso")
+        if ubuntu:
+            r.call('set -eu; test "$(cat /proc/sys/kernel/random/boot_id)" = '+state["test_boot_id"]+
+                   '; test "$(uname -r)" = '+boot.R3_RELEASE+
+                   '; test ! -e /run/systemd/reboot-param; test -z "$(dpkg --audit)"; '
+                   'test -z "$(pgrep -x dpkg || :)"; test -z "$(pgrep -x apt || :)"; '
+                   'sync; systemd-run --quiet --unit=picasso-to-bootloader --on-active=3s '
+                   '/usr/bin/systemctl --no-block --reboot-argument=bootloader reboot', timeout=90)
+            print("Reboot requested. Wait for FASTBOOT and do not interrupt shutdown.")
+            return
     else:
         r=Remote(state)
         require(r.text("cat /run/install-complete")==state["filesystem"],"Wrong RAM session")
         cmd="sync && /run/built/picasso-bootloader"
+        if ubuntu:
+            require(r.text("cat /run/picasso-build/phase")=="ubuntu","Wrong staged system")
+            cmd="sync && chroot /run/picasso-build/root /usr/local/lib/picasso-hw/picasso-bootloader"
     r.call("nohup setsid sh -c 'sleep 2; "+cmd+"' </dev/null >/dev/null 2>&1 &")
     print("Bootloader requested. Wait for FASTBOOT. Do not force power off during shutdown.")
 
 def test_boot(state):
     require(state.get("installed") and not state.get("flash_attempt"),"Install userdata first")
+    if state.get("system")=="ubuntu":
+        require(state.get("release")==noble.TAG and state.get("touch")=="FW01","Incompatible Ubuntu version")
     check_file(BACKUP,state["boot_hash"],134217728)
     state.pop("verified",None)
     save(state)
@@ -339,6 +411,8 @@ def test_boot(state):
     print("Temporary UFS boot only. Wait for the desktop, then run verify.")
 
 def flash(state):
+    if state.get("system")=="ubuntu":
+        require(state.get("release")==noble.TAG and state.get("touch")=="FW01","Incompatible Ubuntu version")
     require(state.get("installed") and not state.get("flashed") and not state.get("flash_attempt")
             and state.get("verified")==state.get("tested")==state["desktop_sha"]
             and state.get("test_boot_id") and state.get("battery",0)>=50,
@@ -349,8 +423,10 @@ def flash(state):
     print("This overwrites ONLY boot and reboots. Confirm touch, stability, USB SSH and backup first.")
     print("这将覆盖 boot 并重启，确认你已测试临时启动的桌面并另存原 boot 备份。")
     confirm("FLASH picasso boot "+state["desktop_sha"][:8])
+    check_file(BACKUP,state["boot_hash"],134217728)
     check_file(UFS,state["desktop_sha"])
     args,_=fastboot_identity(state,flash=True)
+    state.pop("readback",None)
     state["flash_attempt"]=True
     save(state)
     run([*args,"flash","boot",UFS],timeout=180)

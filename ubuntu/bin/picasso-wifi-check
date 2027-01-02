@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""Optional LAN idle-drop test. Runs only for the requested duration."""
+import argparse
+import ipaddress as ip
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+import time
+import uuid
+
+PRIVATE = tuple(ip.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def select(routes, addresses):
+    if len(routes) != 1 or len(addresses) != 1:
+        return None
+    device, route = addresses[0], routes[0]
+    if (device.get("ifname") != "wlan0" or "UP" not in device.get("flags", [])
+            or len(device.get("addr_info", [])) != 1 or route.get("protocol") != "dhcp"
+            or route.get("dev") != "wlan0" or route.get("dst") != "default"):
+        return None
+    info = device["addr_info"][0]
+    local = ip.IPv4Interface((info["local"], info["prefixlen"]))
+    net = local.network
+    gw = ip.IPv4Address(route["gateway"])
+    if (not any(net.subnet_of(n) for n in PRIVATE) or gw not in net or
+            gw in (local.ip, net.network_address, net.broadcast_address)):
+        return None
+    return local, gw
+
+
+def output(*cmd):
+    return sp.check_output(cmd, timeout=4, stderr=sp.DEVNULL, text=True).strip()
+
+
+def current():
+    if Path("/sys/class/net/wlan0/operstate").read_text().strip() != "up":
+        raise ValueError("offline")
+    ident = uuid.UUID(output("/usr/bin/nmcli", "-w", "3", "-g", "GENERAL.CON-UUID",
+                             "device", "show", "wlan0"))
+    # Filtering by device makes iproute2 omit "dev" on Noble. Require
+    # exactly one main-table default and explicitly check that interface.
+    routes = json.loads(output("/usr/sbin/ip", "-4", "-j", "route", "show", "default"))
+    devices = json.loads(output("/usr/sbin/ip", "-4", "-j", "address", "show",
+                                "dev", "wlan0", "scope", "global"))
+    pair = select(routes, devices)
+    if pair is None or not ident.int:
+        raise ValueError("not a private DHCP connection")
+    return (ident, *pair)
+
+
+def check(samples):
+    baseline = current()
+    good = 0
+    for i in range(samples):
+        if i:
+            time.sleep(20)
+        if current() != baseline:
+            sys.exit("Wi-Fi connection, client or gateway changed. Stopped.")
+        result = sp.run(["/usr/bin/ping", "-n", "-I", "wlan0", "-t", "1", "-s", "0",
+                         "-c", "1", "-W", "1", str(baseline[-1])],
+                        stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=4)
+        if result.returncode not in (0, 1):
+            sys.exit("Local ping unavailable.")
+        good += result.returncode == 0
+        print(f"replies {good}/{i+1}", flush=True)
+    return good
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Send one local ICMP echo every 20 s on the current private Wi-Fi. Ctrl+C stops.")
+    parser.add_argument("--minutes", required=True, type=int, help="Duration in minutes (1 to 720)")
+    args = parser.parse_args()
+    if (os.geteuid() != 1000 or not Path("/etc/picasso-ubuntu").is_file()
+            or not 1 <= args.minutes <= 720):
+        parser.error("Run as the regular picasso desktop user, for 1 to 720 minutes.")
+    try:
+        count = args.minutes * 3
+        sys.exit(0 if check(count) == count else 1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, TypeError, KeyError, OSError, sp.SubprocessError):
+        sys.exit("No matching Wi-Fi profile and private DHCP gateway. Stopped.")

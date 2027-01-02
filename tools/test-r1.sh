@@ -6,13 +6,20 @@ test "$(uname -sm)" = 'Linux x86_64'
 umask 077
 cd "$(dirname "$0")/.."
 for command in qemu-system-aarch64 cpio gzip fdtput timeout aarch64-linux-gnu-gcc;do command -v "$command" >/dev/null;done
-test -s .local/research/r1/Image
-python3 -B tools/kernel-inputs.py --ram
+revision=${1:-r1}
+case "$revision" in r1|r3) ;; *) exit 2 ;; esac
+test -s ".local/research/$revision/Image"
+python3 -B tools/kernel-inputs.py --revision "$revision" --ram
 top=$PWD
-cd .local/research/r1
+cd ".local/research/$revision"
 sha256sum -c SHA256SUMS
 test ! -L vm
 mkdir -p vm
+printf '7.3.5-picasso-%s\n' "$revision" >vm/expected-release
+if test "$revision" = r3; then
+    test -s qcom-wdt.ko
+    cp qcom-wdt.ko vm/
+fi
 aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -Werror -o vm/uhid-check "$top/tools/uhid-check.c"
 cat >vm/selftest <<'CHECK'
 #!/bin/sh
@@ -25,13 +32,25 @@ test "$(tr -d '\000' </sys/firmware/devicetree/base/model)" = linux,dummy-virt
 test ! -b /dev/sda && test ! -b /dev/vda || exit 1
 trap 'echo "FAIL: VM test did not complete"; poweroff -f' EXIT
 echo "BOOTED: $(uname -srmp)"
-test "$(uname -r)" = 7.3.5-picasso-r1
+test "$(uname -r)" = "$(cat /expected-release)"
 test "$(uname -m)" = aarch64
 test "$(cat /sys/devices/system/cpu/online)" = 0-7
 test -r /proc/config.gz
 test -c /dev/uhid
 test -d /sys/module/hidp
 /uhid-check
+if [ "$(uname -r)" = 7.3.5-picasso-r3 ];then
+    test -c /dev/fuse
+    test -c /dev/uinput
+    test ! -e /dev/watchdog0
+    zcat /proc/config.gz | grep -qx 'CONFIG_WATCHDOG_SYSFS=y'
+    insmod /qcom-wdt.ko
+    test -d /sys/module/qcom_wdt
+    test ! -e /dev/watchdog0
+    rmmod qcom_wdt
+    test ! -d /sys/module/qcom_wdt
+    echo 'R3 OK: FUSE, uinput, watchdog module load and unload (no hardware)'
+fi
 for f in /storage.sh /init /serial.sh /sshd.sh /usb.sh;do sh -n "$f"; done
 ip link set lo up
 ip -6 address replace fe80::7250/64 dev lo
@@ -63,7 +82,10 @@ poweroff -f
 CHECK
 chmod +x vm/selftest
 cp vm.cpio vm/check.cpio
-(cd vm;printf 'selftest\nuhid-check\n' |cpio -o --quiet -H newc) >>vm/check.cpio
+(cd vm; {
+    printf 'selftest\nuhid-check\nexpected-release\n'
+    if test "$revision" = r3; then printf 'qcom-wdt.ko\n'; fi
+} |cpio -o --quiet -H newc) >>vm/check.cpio
 gzip -n -c vm/check.cpio >vm/check.gz
 
 # The board-specific printk patch mirrors records to this fixed RAM region.
@@ -83,7 +105,8 @@ if ! timeout 240 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a76
     tail -20 vm/serial.log
     exit 1
 fi
-grep -E 'BOOTED:|PASS:|FAIL:|UHID OK:|self-test failed|Kernel panic|failed to execute' vm/serial.log || :
+grep -E 'BOOTED:|PASS:|FAIL:|UHID OK:|R3 OK:|self-test failed|Kernel panic|failed to execute' vm/serial.log || :
+if test "$revision" = r3; then grep -q '^R3 OK:' vm/serial.log; fi
 grep -q '^UHID OK:' vm/serial.log
 grep -q '^PASS:' vm/serial.log
 grep -q 'reboot: Power down' vm/serial.log

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import secrets
 from .artifacts import BASE, CACHE, fetch, require, digest, Stop
-from .transport import Remote
+from .transport import Remote, require_verified_desktop
 from .packages import overlay_files
 
 INPUTS={
@@ -38,14 +38,27 @@ def resolve(name,local):
             raise Stop("Cannot fetch the verified ARM64 "+name+". See docs/apps.md. No unverified file will run.") from error
 
 def install_apps(state,args):
-    require(state.get("installed") and state.get("verified"), "Verify your installed GNOME desktop first")
+    require_verified_desktop(state)
+    ubuntu = state.get("system") == "ubuntu"
+    if ubuntu:
+        from . import noble, boot
+        require(state.get("release")==noble.TAG and state.get("touch")=="FW01" and not args.tuna,
+                "Ubuntu apps install offline. Use the matching installer without --tuna.")
     r=Remote(state,"ufs")
+    if ubuntu:
+        r.call('set -eu; test "$(uname -r)" = '+boot.R3_RELEASE+
+               '; test -s /etc/picasso-ubuntu; test ! -e /usr/lib/chatgpt; '
+               'test ! -e /usr/local/libexec/picasso/cc-switch; '
+               'timeout 20 /usr/local/lib/picasso-checks/system.py --all >/dev/null')
     r.call("set -eu; test ! -e /opt/picasso/ubuntu; test -S /run/user/1000/wayland-0; "
            "test $(df -Pk /opt |awk 'NR==2{print $4}') -gt 9500000; test $(cat /sys/kernel/rcu_stall_count) = 0")
-    inputs={k:resolve(k,local) for k,local in [("base.tgz",None),("codex.deb",args.codex_deb),
-                                               ("cc.AppImage",args.cc_appimage)]}
-    inputs.update(overlay_files("apps","codex"))
-    inputs["apps.sh"]=BASE/"installer/apps.sh"
+    inputs={k:resolve(k,local) for k,local in [("codex.deb",args.codex_deb),("cc.AppImage",args.cc_appimage)]}
+    if ubuntu:
+        inputs["apps.sh"]=BASE/"installer/noble-apps.sh"
+    else:
+        inputs["base.tgz"]=resolve("base.tgz",None)
+        inputs.update(overlay_files("apps","codex"))
+        inputs["apps.sh"]=BASE/"installer/apps.sh"
     path="/var/lib/picasso/app-"+secrets.token_hex(8)
     r.call("set -eu; umask 077; mkdir "+path+"; mkdir "+path+"/apps "+path+"/codex")
     print("Uploading to the verified phone. Staging directory",path,flush=True)
@@ -57,10 +70,18 @@ def install_apps(state,args):
             r.call(f"set -eu; umask 077; cat >{dest}; echo '{digest(p)}  {dest}'|sha256sum -c -",
                    source=source,timeout=1200)
     # Run independently so a USB interruption cannot kill dpkg.
-    mirror="tuna" if args.tuna else "ubuntu"
-    cmd=f"cd {path} && chmod 755 apps.sh && (nohup setsid ./apps.sh {mirror} </dev/null >install.log 2>&1 &)"
-    r.call(cmd)
-    print("Installing via the phone's Internet connection. Do not reboot.",flush=True)
+    if ubuntu:
+        unit="picasso-"+path.split("/")[-1]
+        r.call(f"cd {path} && chmod 700 apps.sh && systemd-run --quiet --unit={unit} "
+               f"--working-directory={path} -p PrivateNetwork=yes "
+               f"-p StandardOutput=append:{path}/install.log -p StandardError=inherit "
+               f"/bin/bash {path}/apps.sh")
+        print("Installing in an offline systemd service. Do not reboot. Unit:",unit,flush=True)
+    else:
+        mirror="tuna" if args.tuna else "ubuntu"
+        cmd=f"cd {path} && chmod 755 apps.sh && (nohup setsid ./apps.sh {mirror} </dev/null >install.log 2>&1 &)"
+        r.call(cmd)
+        print("Installing via the phone's Internet connection. Do not reboot.",flush=True)
     print("If USB drops, use the status instructions in docs/apps.md.")
     print(r.text(f"cd {path}; for i in $(seq 1 900); do "
                  "if test -s status; then tail -8 install.log; test \"$(cat status)\" = ok || "

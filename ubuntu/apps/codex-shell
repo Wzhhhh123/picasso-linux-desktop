@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+test "$(id -u)" = 1000 || exit 1
+exec /bin/bash "$@"

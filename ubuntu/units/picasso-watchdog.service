@@ -1,0 +1,23 @@
+[Unit]
+Description=Picasso hardware watchdog
+# Keep the heartbeat through service teardown. At final shutdown the system
+# manager terminates remaining processes. Our SIGTERM handler disarms on
+# clean stops but keeps MAGICCLOSE armed after a confirmed emergency.
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=picasso-health.service
+ConditionPathExists=/sys/bus/platform/devices/17c10000.watchdog
+ConditionPathExists=!/etc/picasso-watchdog.disabled
+[Service]
+Type=notify
+ExecStartPre=/usr/sbin/modprobe qcom-wdt
+ExecStart=/usr/local/sbin/picasso-watchdog
+Restart=on-failure
+RestartSec=3
+NotifyAccess=main
+TimeoutStartSec=20
+TimeoutStopSec=8
+OOMScoreAdjust=-900
+Nice=-5
+[Install]
+WantedBy=multi-user.target

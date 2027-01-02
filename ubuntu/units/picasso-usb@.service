@@ -1,0 +1,11 @@
+[Unit]
+Description=Picasso authenticated recovery connection
+ConditionPathExists=/etc/dropbear/host
+CollectMode=inactive-or-failed
+[Service]
+# Ubuntu Dropbear requires syslog in inetd mode. Keep the socket exclusively for SSH.
+ExecStart=/usr/sbin/dropbear -i -s -j -k -K 15 -r /etc/dropbear/host
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+KillMode=mixed

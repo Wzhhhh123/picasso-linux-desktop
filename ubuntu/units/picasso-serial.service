@@ -1,0 +1,11 @@
+[Unit]
+Description=Picasso USB serial status and SSH transport
+After=picasso-loopback.service picasso-usb.service
+Wants=picasso-loopback.service
+ConditionPathExists=/sys/class/udc/a600000.usb
+[Service]
+ExecStart=/usr/local/sbin/picasso-serial
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

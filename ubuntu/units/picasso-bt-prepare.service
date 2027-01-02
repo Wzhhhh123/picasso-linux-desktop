@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare Bluetooth firmware, UART and controller address
+Requires=picasso-radio.service
+After=picasso-radio.service picasso-adsp.service
+Before=bluetooth.service
+ConditionPathExists=/sys/bus/platform/devices/894000.serial
+ConditionPathExists=!/etc/picasso-bluetooth.disabled
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/picasso-bluetooth
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

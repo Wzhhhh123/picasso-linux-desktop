@@ -1,0 +1,13 @@
+[Unit]
+Description=Picasso performance limits and basic peripherals
+After=local-fs.target systemd-udev-trigger.service systemd-modules-load.service
+Before=display-manager.service NetworkManager.service
+ConditionPathExists=/etc/picasso-root
+ConditionPathExists=/sys/bus/platform/devices/984000.spi
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/picasso-early
+TimeoutStartSec=30
+[Install]
+WantedBy=multi-user.target

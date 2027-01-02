@@ -1,0 +1,8 @@
+fe742549a2672902d59a90dafd741a9a0acbeca059e07ff5130e2b525a66574f  hex.tgz  https://codeload.github.com/linux-msm/hexagonrpc/tar.gz/refs/tags/v0.4.0
+af5edd307dcfa52dc3a242d13b7cc756e90a71640caf332efbad960e21649ae4  iio.tgz  https://distfiles.alpinelinux.org/distfiles/v3.25/iio-sensor-proxy-3.9.tar.gz
+1f1ffed1ec9f69589e0ba16f5e1d890f7fa77442892dcbfbed80e495b4339f11  pd.tgz  https://codeload.github.com/linux-msm/pd-mapper/tar.gz/34ae9570a7ab70850c84ba65bcc6994a73eabc79
+7a82bf80246fe71287b13c66c0466208822e8337fcd4aaf302eee6c5fcb48a52  qrtr.tgz  https://codeload.github.com/linux-msm/qrtr/tar.gz/refs/tags/v1.2
+4b6c398806a1046e2256a685d592833de0f37b7245b8adc4797e1791f0e117ee  rmtfs.tgz  https://codeload.github.com/linux-msm/rmtfs/tar.gz/refs/tags/v1.3
+716d6bd6b34d2d753060c6b54c9a87e34fae75b724c763bf9ef487efa3621587  ssc-off.tgz  https://codeberg.org/DylanVanAssche/libssc/archive/v0.4.4.tar.gz
+87a3845e8f47b42f31d8aaad04c5e0707e391b3954d096aeff6f0a03467dc33f  tqftpserv.tgz  https://codeload.github.com/linux-msm/tqftpserv/tar.gz/refs/tags/v1.3
+82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38  meson.whl  https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl

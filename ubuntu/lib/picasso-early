@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+test "$(cat /sys/devices/soc0/soc_id)" = 400
+case "$(uname -r)" in
+    7.3.5-00001-gfdb38e3cdc12-dirty|7.3.5-picasso-r3) ;;
+    *) exit 1 ;;
+esac
+/usr/local/sbin/picasso-stability boot
+if [ -e /sys/class/backlight/backlight/brightness ]; then
+    echo 850 >/sys/class/backlight/backlight/brightness
+fi
+# Keep swap writes off UFS. Fall back to no swap if this driver is absent.
+if [ -e /sys/block/zram0/disksize ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ]; then
+    echo 2147483648 >/sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 100 /dev/zram0 || :
+fi
+if [ -c /dev/uhid ]; then chmod 600 /dev/uhid; fi

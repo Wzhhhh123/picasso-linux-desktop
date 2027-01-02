@@ -1,0 +1,141 @@
+#!/usr/bin/python3 -I
+"""Expose port 2222 only on the selected Wi-Fi profile and to one LAN peer."""
+import fcntl
+import ipaddress as ip
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess as sp
+import sys
+import uuid
+
+POLICY = Path("/etc/ssh/picasso-wifi")
+RUNTIME = Path("/run/picasso-sshd")
+INCLUDE = RUNTIME / "wifi.conf"
+CONFIG = "/etc/ssh/ssh-picasso.conf"
+SSHD = "/usr/sbin/sshd"
+NETWORKS = tuple(ip.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def out(*args):
+    return sp.check_output(args, text=True, timeout=6, stderr=sp.DEVNULL).strip()
+
+
+def atomic(path, text):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(text)
+    os.replace(temp, path)
+
+
+def profile():
+    return str(uuid.UUID(out("nmcli", "-w", "3", "-g", "GENERAL.CON-UUID", "device", "show", "wlan0")))
+
+
+def local_address(peer):
+    devices = json.loads(out("ip", "-j", "-4", "address", "show", "dev", "wlan0", "scope", "global"))
+    for device in devices:
+        if "UP" not in device.get("flags", []):
+            continue
+        for addr in device.get("addr_info", []):
+            iface = ip.IPv4Interface((addr["local"], addr["prefixlen"]))
+            net = iface.network
+            if (any(net.subnet_of(private) for private in NETWORKS)
+                    and peer in net and peer not in (iface.ip, net.broadcast_address, net.network_address)):
+                return str(iface.ip)
+    return None
+
+
+def generate():
+    try:
+        policy = POLICY.lstat()
+        if (not stat.S_ISREG(policy.st_mode) or policy.st_uid != 0 or policy.st_nlink != 1
+                or policy.st_mode & 0o077 or not 0 < policy.st_size <= 128):
+            return ""
+        expected, host, mode = POLICY.read_text().split()
+        peer = ip.IPv4Address(host)
+        if mode not in ("key", "password") or profile() != expected:
+            return ""
+        local = local_address(peer)
+        if not local:
+            return ""
+        txt = f"ListenAddress {local}\nAllowUsers root@{peer}\n"
+        if mode == "password":
+            txt += (f"Match User root Address {peer} LocalAddress {local} LocalPort 2222\n"
+                    "    PermitRootLogin yes\n    PasswordAuthentication yes\n")
+        return txt
+    except (ValueError, TypeError, OSError, sp.SubprocessError, KeyError, AttributeError):
+        return ""
+
+
+def verify(text):
+    sp.run([SSHD, "-t", "-f", CONFIG], timeout=6, check=True)
+    addrs = {"127.0.0.1:2222"}
+    allowed = {"root@127.0.0.1"}
+    for raw in text.splitlines():
+        if raw.startswith("ListenAddress "):
+            local = raw.split()[1]
+            addrs.add(local + ":2222")
+        if raw.startswith("AllowUsers "):
+            name = raw.split()[1]
+            peer = name.split("@")[1]
+            allowed.add(name)
+    if len(addrs) != 1 + bool(text) or len(allowed) != len(addrs):
+        raise RuntimeError("Missing Wi-Fi listener or client")
+    tests = [("127.0.0.1", "127.0.0.1", "no")]
+    if text:
+        tests.extend([(peer, local, "yes" if "PasswordAuthentication yes" in text else "no"),
+                      ("192.0.2.1", local, "no"), (peer, "127.0.0.1", "no")])
+    for client, address, password in tests:
+        result = out(SSHD, "-T", "-f", CONFIG, "-C",
+                     f"user=root,addr={client},laddr={address},lport=2222")
+        parsed = {}
+        for line in result.splitlines():
+            key, *values = line.split()
+            parsed.setdefault(key, []).extend(values)
+        if (set(parsed.get("listenaddress", [])) != addrs or set(parsed.get("allowusers", [])) != allowed
+                or parsed.get("passwordauthentication") != [password]
+                or parsed.get("pubkeyauthentication") != ["yes"]
+                or parsed.get("permitrootlogin") not in ([["yes"]] if password == "yes"
+                                                        else [["prohibit-password"], ["without-password"]])
+                or parsed.get("kbdinteractiveauthentication") != ["no"]
+                or parsed.get("disableforwarding") != ["yes"]):
+            raise RuntimeError("Unsafe OpenSSH listener or access policy")
+
+
+def main():
+    os.umask(0o077)
+    if os.geteuid() != 0:
+        sys.exit("Run with sudo")
+    op, *args = sys.argv[1:] or [""]
+    if op not in ("generate", "update", "offline", "disable", "trust-current"):
+        sys.exit("Usage: picasso-wifi-ssh trust-current CLIENT_IP | disable | update")
+    RUNTIME.mkdir(mode=0o700, exist_ok=True)
+    lock = (RUNTIME / "lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if op == "trust-current":
+        if len(args) != 1:
+            sys.exit("Specify a single client IPv4 address")
+        peer = ip.IPv4Address(args[0])
+        if not local_address(peer):
+            sys.exit("Client must be on the current private Wi-Fi subnet")
+        atomic(POLICY, f"{profile()} {peer} key\n")
+    if op == "disable":
+        POLICY.unlink(missing_ok=True)
+    text = "" if op in ("offline", "disable") else generate()
+    same = INCLUDE.exists() and text == INCLUDE.read_text()
+    atomic(INCLUDE, text)
+    try:
+        verify(text)
+        if op != "generate" and not same and not sp.run(
+                ["systemctl", "is-active", "--quiet", "ssh.service"], timeout=6).returncode:
+            sp.run(["systemctl", "reload", "ssh.service"], timeout=15, check=True)
+    except Exception:
+        atomic(INCLUDE, "")
+        if op != "generate":
+            sp.run(["systemctl", "--no-block", "stop", "ssh.service"], check=False)
+        raise
+
+
+if __name__ == "__main__":
+    main()

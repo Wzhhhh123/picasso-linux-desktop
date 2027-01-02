@@ -1,0 +1,30 @@
+[Unit]
+Description=Picasso G7A startup touch check
+After=local-fs.target gdm.service picasso-early.service
+ConditionPathExists=/sys/bus/spi/devices/spi0.0/state
+ConditionPathExists=/etc/picasso-install
+ConditionPathExists=!/etc/picasso-touch-start.disabled
+
+[Service]
+Type=simple
+RuntimeDirectory=picasso-touch
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/sbin/picasso-touch-start
+ExecStopPost=/usr/local/sbin/picasso-touch-start --ensure-on
+RuntimeMaxSec=158
+TimeoutStopSec=18
+Restart=no
+UMask=0077
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SYSLOG CAP_SETUID CAP_SETGID
+LimitCORE=0
+
+[Install]
+WantedBy=graphical.target

@@ -34,7 +34,9 @@ if pidof bluetoothd >/dev/null; then exit 0; fi
 # Retry the UART only if the index is missing, never reset an active controller.
 driver=/sys/bus/platform/drivers/qcom_geni_serial
 registered() {
-    timeout 3 btmgmt --index 0 info </dev/null 2>/dev/null | grep -q 'Primary controller'
+    # BlueZ 5.72 uses epoll even for one-shot commands. A pipe works where
+    # /dev/null causes btmgmt to wait forever on Ubuntu's headless service.
+    : | timeout 3 btmgmt --index 0 info 2>/dev/null | grep -q 'Primary controller'
 }
 if [ ! -e /run/bt-uart-ready ]; then
     for n in $(seq 1 12); do

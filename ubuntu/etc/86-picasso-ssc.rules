@@ -1,0 +1,2 @@
+# Supplement the accelerometer rule. Use only sensors discovered on this model.
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-light ssc-compass"

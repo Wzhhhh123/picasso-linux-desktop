@@ -1,0 +1,13 @@
+[Unit]
+Description=Load Qualcomm Venus once the phone's own firmware is mounted
+After=picasso-radio.service
+Requires=picasso-radio.service
+ConditionPathExists=/sys/bus/platform/devices/aa00000.video-codec
+ConditionPathExists=!/etc/picasso-video.disabled
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/picasso-video
+TimeoutStartSec=25
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,10 @@
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [ "$(id -u)" = 0 ] || exit 1
-[ "$(uname -r)" = 7.3.5-00001-gfdb38e3cdc12-dirty ] || exit 0
+case "$(uname -r)" in
+    7.3.5-00001-gfdb38e3cdc12-dirty|7.3.5-picasso-r3) ;;
+    *) exit 0 ;;
+esac
 if [ -f /run/picasso-ram-only ]; then
     grep -Eq '^[0-9a-f]{32}$' /etc/picasso-install || exit 0
 else

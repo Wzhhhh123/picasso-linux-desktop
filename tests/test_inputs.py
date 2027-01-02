@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import re
 import runpy
+import subprocess
 import struct
 import sys
 import tarfile
@@ -15,6 +16,35 @@ from unittest.mock import patch
 BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/"src"))
 from picasso import apps,artifacts as a,boot,packages as pkg
+
+class AlternativeKernel(unittest.TestCase):
+    def test_restrict_release_to_paired_ubuntu(self):
+        standard = boot.script("storage.sh")
+        self.assertEqual(boot.storage_check("alpine", boot.BOOT223_RELEASE, None), standard)
+        self.assertEqual(boot.storage_check("ubuntu", boot.BOOT223_RELEASE, "bound"), standard)
+        updated = boot.storage_check("ubuntu", boot.R3_RELEASE, "bound")
+        self.assertEqual(updated.replace(boot.R3_RELEASE.encode(), boot.BOOT223_RELEASE.encode()), standard)
+        self.assertEqual(updated.count(boot.R3_RELEASE.encode()), 1)
+        for osname, release, volume in [("ubuntu", "other", "bound"), ("ubuntu", boot.R3_RELEASE, None),
+                                        ("alpine", boot.R3_RELEASE, "bound")]:
+            with self.assertRaises(a.Stop):
+                boot.storage_check(osname, release, volume)
+
+    def test_unverified_kernel_cannot_be_packed(self):
+        with patch.object(boot, "pinned", side_effect=AssertionError("No network")):
+            with self.assertRaises(a.Stop):
+                boot.build(Path("unused"), "", "", system="ubuntu", r3_image=b"bad")
+            with self.assertRaises(a.Stop):
+                boot.build(Path("unused"), "", "", fw=b"fw", binding="x", system="ubuntu", r3_image=b"bad")
+
+    def test_object_lengths_determine_initrd_position(self):
+        sizes = {"loader.efi":75776, "Image":64420352, "initrd":15, "dtb":3, "kernel.ver":17}
+        data = {name: range(size) for name, size in sizes.items()}
+        self.assertEqual(boot.initrd_offset(data), 64496208)
+        data["Image"] = range(47999489)
+        self.assertEqual(boot.initrd_offset(data), 47999504+75856)
+        with self.assertRaises(a.Stop):
+            boot.initrd_offset(dict(reversed(list(data.items()))))
 
 class Response(io.BytesIO):
     def __init__(self,data,status=206,headers=None):
@@ -223,9 +253,25 @@ class Inputs(unittest.TestCase):
     def test_scripts_have_expected_line_endings(self):
         for p in list((BASE/"installer").glob("*.sh"))+[BASE/"installer/init"]:
             data=p.read_bytes()
-            self.assertTrue(data.startswith(b"#!/bin/sh\n"),p.name)
+            # Alpine RAM uses /bin/sh. Bash is present in the Ubuntu chroot
+            # and on the installed Ubuntu system running the optional app job.
+            chroot_only = p.name in ("noble-identity.sh", "noble-transfer.sh")
+            installed = p.name in ("noble-apps.sh", "noble-camera.sh")
+            self.assertTrue(data.startswith(b"#!/bin/bash\n" if chroot_only or installed else b"#!/bin/sh\n"),p.name)
+            if p.name == "noble-camera.sh":
+                host = (BASE/"src/picasso/noble.py").read_text(encoding="utf8")
+                self.assertIn('boot.script("noble-camera.sh")', host)
+                self.assertIn("exec /bin/bash -s", host)
+            if p.name == "noble-apps.sh":
+                host = (BASE/"src/picasso/apps.py").read_text(encoding="utf8")
+                self.assertIn('BASE/"installer/noble-apps.sh"',host)
+                self.assertIn('/bin/bash {path}/apps.sh',host)
+                self.assertIn('PrivateNetwork=yes',host)
+            if chroot_only:
+                caller = "noble-stage.sh" if p.name == "noble-identity.sh" else "install.sh"
+                self.assertIn(b'chroot "$R" /bin/bash /setup/'+p.name.encode(), boot.script(caller))
             self.assertNotIn(b"\r",data)
-        for path in [BASE/"src/picasso",BASE/"overlay",BASE/"tests"]:
+        for path in [BASE/"src/picasso",BASE/"overlay",BASE/"tests",BASE/"ubuntu"]:
             for p in path.rglob("*"):
                 if p.is_file() and "__pycache__" not in p.parts:
                     if p.suffix==".py" or p.read_bytes().startswith(b"#!/usr/bin/python"):
@@ -255,6 +301,34 @@ class Inputs(unittest.TestCase):
         self.assertLess(s.index("check_energy"),s.index("mkfs.ext4 -F"))
         self.assertLess(s.index("touch /run/install-started"),s.index("allow_data"))
         self.assertLess(s.index("umount \"$D\"\numount"),s.index(">/run/install-complete"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Local POSIX shell fixture")
+    def test_energy_guard_with_fake_sensor_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=boot.script("storage.sh").decode().replace("/sys/","./sys/")
+            code="set -eu\n"+data+"\ncheck_energy\n"
+            root=Path(d)/"sys/class"
+            bat=root/"power_supply/pm7250b-battery"
+            therm=root/"thermal/thermal_zone0"
+            bat.mkdir(parents=True)
+            therm.mkdir(parents=True)
+            def passes(capacity="51",voltage="3900000",temp="35500",health="Good",kind="aoss0-thermal"):
+                for p,v in ((bat/"capacity",capacity),(bat/"voltage_now",voltage),(therm/"temp",temp),
+                            (bat/"health",health),(therm/"type",kind)):
+                    if v is None:
+                        p.unlink(missing_ok=True)
+                    else:
+                        p.write_text(v+"\n")
+                result=subprocess.run(["/bin/sh","-s"],input=code,text=True,cwd=d,capture_output=True,timeout=4)
+                return result.returncode==0
+            self.assertTrue(passes())
+            self.assertTrue(passes(capacity="50",voltage="3600001",temp="54999"))
+            self.assertTrue(passes(capacity="100",voltage="4450000"))
+            for case in (dict(capacity="49"),dict(capacity="101"),dict(voltage="3600000"),
+                         dict(voltage="4450001"),dict(voltage="bad"),dict(voltage=None),
+                         dict(health="Unknown"),dict(temp="55000"),dict(temp="0"),dict(kind="other")):
+                with self.subTest(case=case):
+                    self.assertFalse(passes(**case))
 
     def test_boot_rejects_malformed_files(self):
         with self.assertRaises(a.Stop):boot.unpack(bytes(boot.HEADER))

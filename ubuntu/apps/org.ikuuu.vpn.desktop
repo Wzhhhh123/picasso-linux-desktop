@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=iKuuu VPN
+GenericName=Network client
+GenericName[zh_CN]=网络客户端
+Exec=/usr/local/bin/ikuuu-vpn
+TryExec=/usr/local/bin/ikuuu-vpn
+Icon=org.ikuuu.vpn
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.ikuuu.vpn
+Categories=Network;

@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+touch /run/stopping
+# Explicit remoteproc stop during shutdown has reset this board before
+# ext4 could be unmounted or the bootloader request reached restart2().
+# Leave the reset to the normal kernel/firmware reboot path. A manual
+# service stop on a running system still powers the processors down.
+if [ "$(cat /run/systemd/reboot-param 2>/dev/null || :)" = bootloader ] ||
+   [ "$(timeout 2 systemctl is-system-running 2>/dev/null || :)" = stopping ]; then
+    exit 0
+fi
+for p in /sys/class/remoteproc/remoteproc*; do
+    case "$(cat "$p/name")" in
+        adsp|modem)
+            if [ "$(cat "$p/state")" = running ]; then echo stop >"$p/state" || :; fi ;;
+    esac
+done

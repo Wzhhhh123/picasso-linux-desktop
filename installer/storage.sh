@@ -50,8 +50,12 @@ check_layout() {
 }
 check_energy() {
     battery=/sys/class/power_supply/pm7250b-battery
+    # PM7250B reports a fixed Good. Also check measured voltage before writes.
     test "$(cat "$battery/health")" = Good
-    test "$(cat "$battery/capacity")" -ge 50
+    capacity=$(cat "$battery/capacity")
+    voltage=$(cat "$battery/voltage_now")
+    test "$capacity" -ge 50 && test "$capacity" -le 100 || exit 1
+    test "$voltage" -gt 3600000 && test "$voltage" -le 4450000 || exit 1
     test "$(cat /sys/class/thermal/thermal_zone0/type)" = aoss0-thermal
     temp=$(cat /sys/class/thermal/thermal_zone0/temp)
     test "$temp" -gt 0 && test "$temp" -lt 55000 || exit 1

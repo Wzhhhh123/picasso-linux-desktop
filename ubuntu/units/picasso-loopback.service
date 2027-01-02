@@ -1,0 +1,11 @@
+[Unit]
+Description=Local SSH server for the USB serial fallback
+After=local-fs.target
+ConditionPathExists=/etc/dropbear/host
+[Service]
+ExecStartPre=/bin/sh -ec '/usr/bin/dropbearkey -y -f /etc/dropbear/host | grep "^ssh-ed25519 " >/run/host.pub'
+ExecStart=/usr/sbin/dropbear -F -E -s -j -k -p 127.0.0.1:2224 -r /etc/dropbear/host -P /run/dropbear-local.pid
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

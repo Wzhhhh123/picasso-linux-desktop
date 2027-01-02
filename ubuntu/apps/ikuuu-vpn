@@ -1,0 +1,13 @@
+#!/bin/sh
+# Optional existing user installation, never invoked at boot.
+set -eu
+test "$(id -u)" = 1000 && test "$(id -un)" = picasso || exit 1
+test -n "${DBUS_SESSION_BUS_ADDRESS:-}"
+umask 077
+dir="$HOME/.local/share/picasso-apps/ikuuu-0.19.0"
+test -d "$dir" && test ! -L "$dir" && test "$(stat -c %u "$dir")" = 1000 || exit 2
+cd "$dir"
+test -x ./iKuuuVPN
+export XDG_CURRENT_DESKTOP=GNOME DESKTOP_SESSION=gnome
+export LIBGL_ALWAYS_SOFTWARE=1
+exec ./iKuuuVPN

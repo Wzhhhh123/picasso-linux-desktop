@@ -20,7 +20,8 @@ def extract_config(kernel):
     return data
 
 def prepare(dest, *, ram=False):
-    require(dest.resolve()==(PRIVATE/"research/r1").resolve() and not dest.is_symlink(),
+    require(dest in {PRIVATE/"research/r1", PRIVATE/"research/r3"} and
+            dest.resolve() == PRIVATE.resolve() / "research" / dest.name and not dest.is_symlink(),
             "Unexpected research directory")
     dest.mkdir(mode=0o700,parents=True,exist_ok=True)
     if not ram:
@@ -41,8 +42,9 @@ def prepare(dest, *, ram=False):
 if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--ram",action="store_true",help="prepare an isolated QEMU initramfs")
+    cli.add_argument("--revision",choices=("r1","r3"),default="r1")
     args=cli.parse_args()
     try:
-        prepare(PRIVATE/"research/r1",ram=args.ram)
+        prepare(PRIVATE/"research"/args.revision,ram=args.ram)
     except (Stop,OSError,ValueError) as exc:
         sys.exit(str(exc))

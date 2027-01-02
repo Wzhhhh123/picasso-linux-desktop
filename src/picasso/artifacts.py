@@ -114,6 +114,7 @@ def retrieve(path, url, limit):
         return False
 
 CHUNK = 2*1024*1024
+MAX_RANGED = 960_000_000  # Includes the compressed Ubuntu desktop.
 
 class RangeCache:
     """Keep complete HTTP ranges across interruptions, never signed URLs.
@@ -123,7 +124,7 @@ class RangeCache:
     def __init__(self, dest, expected, size, chunk=CHUNK):
         require(len(expected)==64 and all(c in "0123456789abcdef" for c in expected),
                 "Invalid download digest")
-        require(0 < size <= 650_000_000 and 0 < chunk <= 8*1024*1024, "Invalid cache size")
+        require(0 < size <= MAX_RANGED and 0 < chunk <= 8*1024*1024, "Invalid cache size")
         self.dir = dest.parent / f".{expected}.{chunk}.parts"
         self.chunk, self.size = chunk, size
         self.dir.mkdir(mode=0o700,exist_ok=True)
@@ -166,7 +167,7 @@ def ranged(path, url, size, *, chunk=CHUNK, cache=None):
     """Bounded requests for slow release/CDN links. Check each HTTP range.
     Caller still has to verify the final SHA-256 before installing the file.
     """
-    require(0 < chunk <= 8*1024*1024 and 0 < size <= 650_000_000, "Bad chunked input size")
+    require(0 < chunk <= 8*1024*1024 and 0 < size <= MAX_RANGED, "Bad chunked input size")
     require(urlparse(url).scheme=="https","HTTPS required")
     errors=(OSError,HTTPException,Stop,ValueError)
     def block(uri,start):
@@ -246,12 +247,15 @@ def ranged(path, url, size, *, chunk=CHUNK, cache=None):
         return False
 
 
-def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
+def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000, size=None):
     path = Path(path)
     require(urlparse(url).scheme == "https", "Only HTTPS sources are accepted")
     require(not path.is_symlink(), "Refusing a linked download file")
+    if size is not None:
+        require(expected and 0 < size <= min(limit, MAX_RANGED), "Unexpected pinned input size")
     if path.is_file() and not refresh:
-        require(path.stat().st_size <= limit and (not expected or digest(path) == expected),
+        require(path.stat().st_size <= limit and (size is None or path.stat().st_size == size)
+                and (not expected or digest(path) == expected),
                 f"Unexpected cached file: {path.name}. Move it aside first.")
         return path
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -270,9 +274,10 @@ def fetch(path, url, expected=None, *, refresh=False, limit=250_000_000):
                            for mirror in ("mirrors.tuna.tsinghua.edu.cn", "mirrors.aliyun.com")]
             if os.environ.get("PICASSO_MIRROR") == "tuna":
                 candidates = [candidates[1],candidates[2],candidates[0]]
-        size=LARGE_INPUTS.get(expected)
+        size=size or LARGE_INPUTS.get(expected)
         cache=None
         def accept():
+            require(not size or tmp.stat().st_size == size, "Unexpected release file size")
             tmp.replace(path)
             if cache is not None:
                 cache.discard()

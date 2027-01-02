@@ -1,0 +1,123 @@
+SPDX-License-Identifier: GPL-2.0-only
+Against boot223, Linux 7.3.5. Limit GENI report length, avoid raw contact
+logging, and serialize diagnostic reads with normal sensor traffic.
+Preserve the verified 64-byte FW01 SRAM writes. 32-byte writes failed
+the controller ILM comparison and left reset state at 0xa0 in testing.
+
+The older 65-byte annotation above NVT_XFER_MAX describes the boot223
+report. Preserve the tested r3 tree verbatim. NVT_POINT_DATA_LEN is 60.
+
+--- a/drivers/input/touchscreen/picasso-nvt-vendor.c
++++ b/drivers/input/touchscreen/picasso-nvt-vendor.c
+@@ -38,8 +38,7 @@
+  *     "fw reset state 0xa0.." then "fw info: ver .. abs 1080x2400"
+  *     "ready: event buffer 0x22d00, polling every 20 ms"
+  *   /sys/class/input/eventN/device/name = NVTCapacitiveTouchScreen, and
+- *   evtest reports BTN_TOUCH + ABS_MT_POSITION_X/Y on a touch.  Add
+- *   picasso_nvt_vendor.debug=1 on the cmdline to log every report read.
++ *   evtest reports BTN_TOUCH + ABS_MT_POSITION_X/Y on a touch.
+  */
+ #include <linux/delay.h>
+ #include <linux/picasso-g7a.h>
+@@ -62,7 +61,12 @@
+ #define NVT_DEFAULT_FW		"novatek/novatek_nt36672c_g7a_fw01.bin"
+ 
+ #define NVT_MAX_FINGERS		10
+-#define NVT_POINT_DATA_LEN	65	/* 1 status byte + 10 x 6-byte records */
++/* Only the ten six-byte slots at offsets 0..59 are consumed below.
++ * Command and dummy add two bytes, for a 62-byte full-duplex transfer.
++ * Keep reports in a 16-word GENI FIFO rather than selecting SE DMA
++ * for the five unused tail bytes. Do not split a touch frame.
++ */
++#define NVT_POINT_DATA_LEN	(6 * NVT_MAX_FINGERS)
+ #define NVT_ID_BYTE_MAX		6
+ #define NVT_MAX_PARTITIONS	32
+ 
+@@ -220,7 +224,6 @@
+ 	u32 report_count;
+ 	u32 contacts;
+ 	u32 bringup_attempts;
+-	bool dumped;
+ 	bool irq_note;
+ 	struct notifier_block panel_nb;
+ 	u32 polls_since_health;
+@@ -235,10 +238,6 @@
+ module_param(upload_delay_ms, int, 0444);
+ MODULE_PARM_DESC(upload_delay_ms,
+ 		 "delay the SRAM firmware download past the panel prepare (ms)");
+-static bool debug;
+-module_param(debug, bool, 0644);
+-MODULE_PARM_DESC(debug, "log every touch report read (noisy)");
+-
+ /* ---------------------------------------------------------------- SPI core */
+ 
+ /* Send whatever ts->tx already holds as a write: the first byte is the offset
+@@ -764,18 +763,8 @@
+ 
+ static int nvt_read_report(struct nvt_ts *ts, u8 *point)
+ {
+-	int ret;
+-
+-	ret = nvt_read_mapped(ts, ts->map->event_buf, point,
+-			      NVT_POINT_DATA_LEN);
+-	if (ret)
+-		return ret;
+-	if (debug || (!ts->dumped && memchr_inv(point, 0, NVT_POINT_DATA_LEN))) {
+-		dev_info(&ts->spi->dev, "report: %*ph\n", NVT_POINT_DATA_LEN,
+-			 point);
+-		ts->dumped = true;
+-	}
+-	return 0;
++	return nvt_read_mapped(ts, ts->map->event_buf, point,
++			       NVT_POINT_DATA_LEN);
+ }
+ 
+ /* Emit MT protocol B from the ten 6-byte records, which start at byte 0 of
+@@ -857,7 +846,7 @@
+ {
+ 	struct nvt_ts *ts = data;
+ 
+-	ts->irq_count++;
++	WRITE_ONCE(ts->irq_count, READ_ONCE(ts->irq_count) + 1);
+ 	return IRQ_WAKE_THREAD;
+ }
+ 
+@@ -886,7 +875,7 @@
+ 
+ 	mutex_lock(&ts->lock);
+ 	if (!ts->suspended) {
+-		if (!ts->irq_count) {
++		if (!READ_ONCE(ts->irq_count)) {
+ 			nvt_fetch_report(ts);
+ 			if (!(++ts->polls_since_health % NVT_HEALTH_POLLS))
+ 				check_health = true;
+@@ -895,7 +884,7 @@
+ 				ts->irq_note = true;
+ 				dev_info(&ts->spi->dev,
+ 					 "irq is live (%u), health check every %d ms\n",
+-					 ts->irq_count, NVT_POLL_MS_IRQ);
++					 READ_ONCE(ts->irq_count), NVT_POLL_MS_IRQ);
+ 			}
+ 			if (!ts->slots)
+ 				check_health = true;
+@@ -1080,10 +1069,17 @@
+ {
+ 	struct nvt_ts *ts = dev_get_drvdata(dev);
+ 	u8 st = 0;
++	int ret;
+ 
+-	nvt_read_mapped(ts, ts->map->event_buf | NVT_EVENT_RESET_STATE, &st, 1);
+-	return sysfs_emit(buf, "state=0x%02x irq=%u reports=%u contacts=%u\n",
+-			  st, ts->irq_count, ts->report_count, ts->contacts);
++	/* The shared tx/rx buffers and current page belong to this mutex. */
++	mutex_lock(&ts->lock);
++	ret = ts->suspended ? -EBUSY :
++		nvt_read_mapped(ts, ts->map->event_buf | NVT_EVENT_RESET_STATE, &st, 1);
++	if (!ret)
++		ret = sysfs_emit(buf, "state=0x%02x irq=%u reports=%u contacts=%u\n",
++				 st, READ_ONCE(ts->irq_count), ts->report_count, ts->contacts);
++	mutex_unlock(&ts->lock);
++	return ret;
+ }
+ static DEVICE_ATTR_RO(state);
+ 

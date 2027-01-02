@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep paired USB Ethernet active
+After=picasso-usb.service
+Requires=picasso-usb.service
+ConditionPathExists=!/etc/picasso-usb-keepalive.disabled
+ConditionPathExists=/run/interface
+[Service]
+ExecStart=/usr/local/sbin/picasso-usb-link keep
+Restart=on-failure
+RestartSec=8
+[Install]
+WantedBy=multi-user.target

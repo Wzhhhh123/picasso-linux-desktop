@@ -23,7 +23,7 @@ def new_key():
 def report():
     return dict(installer=secrets.token_hex(16),layout="picasso-128-ufs",
                 part=str(uuid.uuid4()),boot_id=str(uuid.uuid4()),boot_part=str(uuid.uuid4()),
-                memory="7030000",battery="71",temp="37655",boot_hash=secrets.token_hex(32))
+                memory="7030000",battery="71",voltage_uv="4090000",temp="37655",boot_hash=secrets.token_hex(32))
 
 def state():
     r=report()
@@ -32,6 +32,45 @@ def state():
     return r
 
 class Safety(unittest.TestCase):
+    def test_another_process_cannot_start_until_the_lock_closes(self):
+        child="""import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from picasso import transport as tr
+tr.PRIVATE=Path(sys.argv[2])
+try:
+    with tr.operation_lock():
+        print("held")
+except tr.Stop:
+    print("blocked")
+"""
+        with tempfile.TemporaryDirectory() as d,patch.object(tr,"PRIVATE",Path(d)/"private"):
+            def acquire():
+                return subprocess.check_output([sys.executable,"-IB","-c",child,str(ROOT/"src"),str(tr.PRIVATE)],
+                                               timeout=10).strip()
+            with tr.operation_lock(preparing=True):
+                self.assertEqual(acquire(),b"blocked")
+            self.assertEqual(acquire(),b"held")
+            with self.assertRaises(KeyboardInterrupt),tr.operation_lock():
+                raise KeyboardInterrupt()
+            self.assertEqual(acquire(),b"held")
+
+    def test_busy_installation_blocks_state_changes_but_not_paired_shell(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(tr,"PRIVATE",Path(d)),tr.operation_lock(),\
+             patch.object(cli,"load",return_value=state()) as load,patch.object(cli,"Remote") as remote,\
+             patch.object(cli,"serial_shell",return_value=0),contextlib.redirect_stderr(io.StringIO()):
+            for cmd in ("install","prepare","flash-boot","verify","stage","health","apps","camera","test-boot",
+                        "to-fastboot","rescue","trial","inspect","status"):
+                with self.subTest(command=cmd):
+                    self.assertEqual(cli.main([cmd]),1)
+            self.assertEqual(cli.main(["ssh","--ram","--pair"]),1)
+            load.assert_not_called()
+            remote.assert_not_called()
+            remote.return_value.shell.return_value=0
+            self.assertEqual(cli.main(["ssh"]),0)
+            self.assertEqual(cli.main(["ssh","--serial"]),0)
+            remote.return_value.shell.assert_called_once()
+
     def test_default_is_offline(self):
         with patch.object(cli,"load",side_effect=AssertionError),patch.object(subprocess,"run",side_effect=AssertionError):
             with contextlib.redirect_stdout(io.StringIO()) as text:
@@ -41,7 +80,7 @@ class Safety(unittest.TestCase):
     def test_report(self):
         good=report()
         self.assertEqual(flow.valid_report(good),good)
-        for k,v in (("layout","other"),("battery","150"),("temp","-40000"),
+        for k,v in (("layout","other"),("battery","150"),("temp","-40000"),("voltage_uv","4800001"),
                     ("part",good["boot_part"]),("boot_hash","00"),("boot_id",str(uuid.UUID(int=0)))):
             with self.subTest(field=k),self.assertRaises(files.Stop):
                 flow.valid_report(dict(good,**{k:v}))
@@ -59,6 +98,21 @@ class Safety(unittest.TestCase):
             r.text.return_value="\n".join(f"{k}={v}" for k,v in info.items())
             with self.subTest(field=name),patch.object(flow,"check_file"),self.assertRaises(files.Stop):
                 flow.report(r,st,same_boot=True)
+
+    def test_voltage_limits_apply_before_staging_and_writing(self):
+        st=state()
+        r=Mock()
+        info={k:st[k] for k in report()}
+        for value in (3500000,3600000,3600001,4200000,4450000,4450001):
+            info["voltage_uv"]=str(value)
+            r.text.return_value="\n".join(f"{k}={v}" for k,v in info.items())
+            with self.subTest(voltage=value),patch.object(flow,"check_file"):
+                self.assertEqual(flow.report(r,st)["voltage_uv"],str(value))
+                if 3600000<value<=4450000:
+                    flow.report(r,st,same_boot=True)
+                else:
+                    with self.assertRaisesRegex(files.Stop,"Battery voltage"):
+                        flow.report(r,st,same_boot=True)
 
     def test_state_cannot_be_used_as_a_shell_command(self):
         with tempfile.TemporaryDirectory() as d:
@@ -151,6 +205,40 @@ class Safety(unittest.TestCase):
             save.assert_called_once()
             with self.assertRaises(files.Stop):flow.flash(st)
 
+    def test_readback_is_cleared_before_reopening_usb(self):
+        st=state()
+        st.update(installed=True,verified=st["desktop_sha"],tested=st["desktop_sha"],
+                  test_boot_id=str(uuid.uuid4()),flash_attempt=True,flashed=True,
+                  readback=st["desktop_sha"])
+        tr.require_verified_desktop(st)
+        saved=[]
+        def drop(*args):
+            self.assertEqual(len(saved),1)
+            self.assertNotIn("readback",saved[0])
+            raise files.Stop("USB dropped")
+        with patch.object(flow,"Remote",side_effect=drop),patch.object(flow,"save",side_effect=lambda x:saved.append(x.copy())):
+            with self.assertRaisesRegex(files.Stop,"USB dropped"):flow.verify(st)
+        self.assertTrue(st["flashed"] and st["flash_attempt"])
+        with self.assertRaises(files.Stop):tr.require_verified_desktop(st)
+        with self.assertRaises(files.Stop):flow.flash(st)
+
+    def test_changed_readback_blocks_addons_until_clean_recheck(self):
+        st=state()
+        st.update(installed=True,verified=st["desktop_sha"],tested=st["desktop_sha"],
+                  test_boot_id=str(uuid.uuid4()),flash_attempt=True,flashed=True,
+                  readback=st["desktop_sha"])
+        result=f"status=ufs-gnome-fd620\nboot_id={uuid.uuid4()}\nbattery=75\nuptime=120"
+        with patch.object(flow,"Remote") as remote,patch.object(flow,"save") as save,\
+             patch.object(flow,"check_file"),patch.object(flow,"UFS") as path:
+            path.stat.return_value.st_size=2048
+            remote.return_value.text.side_effect=[result,"bad",result,st["desktop_sha"]]
+            with self.assertRaisesRegex(files.Stop,"does not match"):flow.verify(st)
+            with self.assertRaises(files.Stop):tr.require_verified_desktop(st)
+            self.assertNotIn("readback",st)
+            flow.verify(st)
+            tr.require_verified_desktop(st)
+            self.assertEqual(save.call_count,2)
+
     def test_verify_requires_new_boot_and_digest(self):
         st=state()
         st.update(installed=True,verified=st["desktop_sha"],tested=st["desktop_sha"],
@@ -210,9 +298,54 @@ class Health(unittest.TestCase):
                 self.assertEqual(call.args,("sh -s",))
                 self.assertEqual(call.kwargs["data"],boot.script("health.sh"))
 
+    def test_trial_health_failure_withdraws_flash_permission(self):
+        st=state()
+        tag=str(uuid.uuid4())
+        st.update(installed=True,tested=st["desktop_sha"],verified=st["desktop_sha"],
+                  test_boot_id=tag,battery=75)
+        for item in (self.sample(),self.sample(tag,gnome=0),self.sample(tag,gpu=1),
+                     self.sample(tag,ext=1),self.sample(tag,stuck=1),self.sample(tag,rcu=1)):
+            trial=st.copy()
+            with patch.object(flow,"Remote") as ctor,patch.object(flow,"save") as save,\
+                 patch.object(flow,"check_file",side_effect=AssertionError):
+                ctor.return_value.text.return_value=item
+                with self.assertRaises(files.Stop):flow.health(trial,1)
+                self.assertNotIn("verified",trial)
+                save.assert_called_once_with(trial)
+                with self.assertRaises(files.Stop):flow.flash(trial)
+
+    def test_valid_health_and_persistent_observation_preserve_verification(self):
+        st=state()
+        tag=str(uuid.uuid4())
+        st.update(installed=True,tested=st["desktop_sha"],verified=st["desktop_sha"],
+                  test_boot_id=tag,battery=75)
+        with patch.object(flow,"Remote") as ctor,patch.object(flow,"save",side_effect=AssertionError):
+            ctor.return_value.text.return_value=self.sample(tag,deauth=1,wlan_timeout=2)
+            flow.health(st,1)
+            st.update(flash_attempt=True,flashed=True,readback=st["desktop_sha"])
+            ctor.return_value.text.return_value=self.sample()
+            flow.health(st,1)
+            ctor.return_value.text.return_value=self.sample(gnome=0)
+            with self.assertRaises(files.Stop):flow.health(st,1)
+            tr.require_verified_desktop(st)
+
+    def test_early_phone_abort_or_interruption_also_invalidates_trial(self):
+        st=state()
+        st.update(installed=True,tested=st["desktop_sha"],verified=st["desktop_sha"],
+                  test_boot_id=str(uuid.uuid4()),battery=75)
+        for failure in (files.Stop("Device checks failed"),TimeoutError(),KeyboardInterrupt()):
+            trial=st.copy()
+            with patch.object(flow,"Remote") as ctor,patch.object(flow,"save") as save:
+                ctor.return_value.text.side_effect=failure
+                with self.assertRaises((files.Stop,KeyboardInterrupt)):
+                    flow.health(trial,1)
+                self.assertNotIn("verified",trial)
+                save.assert_called_once_with(trial)
+
 class Pairing(unittest.TestCase):
     def test_fastboot(self):
-        defaults={"product":"picasso","unlocked":"yes","is-userspace":"no","partition-size:boot":"0x08000000"}
+        defaults={"product":"picasso","unlocked":"yes","is-userspace":"no",
+                  "partition-size:boot":"0x08000000","battery-soc-ok":"yes"}
         def go(devices=b"demo\tfastboot\n",st=None,**override):
             values={**defaults,**override}
             def var(args,**kw):
@@ -222,7 +355,7 @@ class Pairing(unittest.TestCase):
                  patch.object(tr.sp,"run",side_effect=var):
                 return tr.fastboot_identity(st if st is not None else {"unit":files.sha(b"demo")},flash=True)
         self.assertEqual(go()[0],["fake","-s","demo"])
-        for bad in ({"product":"other"},{"unlocked":"no"},{"is-userspace":"yes"},
+        for bad in ({"product":"other"},{"unlocked":"no"},{"is-userspace":"yes"},{"battery-soc-ok":"no"},
                     {"partition-size:boot":"0x04000000"},{"st":{"unit":"mismatch"}},{"st":{}},
                     {"devices":b""},{"devices":b"a fastboot\nb fastboot\n"},{"devices":b"demo adb"}):
             with self.subTest(bad=bad),self.assertRaises(files.Stop):go(**bad)

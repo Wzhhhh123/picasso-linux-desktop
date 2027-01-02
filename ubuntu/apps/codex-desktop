@@ -1,0 +1,13 @@
+#!/bin/sh
+# Keep the Ubuntu session bus, keyring, browser, portals and IME.
+set -eu
+test "$(id -u)" = 1000 && test "$(id -un)" = picasso || exit 1
+test -n "${DBUS_SESSION_BUS_ADDRESS:-}"
+test -n "${WAYLAND_DISPLAY:-}"
+test "$#" -le 1
+if [ "$#" = 1 ]; then
+    case "$1" in codex:*) ;; *) exit 2 ;; esac
+fi
+umask 077
+exec /usr/bin/chatgpt --ozone-platform=wayland --enable-wayland-ime \
+    --wayland-text-input-version=3 --lang=zh-CN --start-maximized --disable-gpu "$@"

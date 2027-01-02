@@ -1,0 +1,15 @@
+[Unit]
+Description=Read-only Qualcomm firmware and RAM-backed modem services
+After=picasso-early.service systemd-udev-trigger.service
+ConditionPathExists=/sys/devices/soc0/soc_id
+ConditionPathExists=!/etc/picasso-radio.disabled
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/picasso-modem-prepare
+ExecStart=/usr/local/sbin/picasso-modem-start
+ExecStop=/usr/local/sbin/picasso-radio-stop
+TimeoutStartSec=95
+TimeoutStopSec=20
+[Install]
+WantedBy=multi-user.target

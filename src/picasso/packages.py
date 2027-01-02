@@ -143,6 +143,16 @@ def overlay_files(*folders):
             files[folder+"/"+name] = path
     return files
 
+def firmware_files(cache=CACHE):
+    upstream = boot.upstream_files(cache)
+    files = {}
+    for part,expected in (("qcom/a650_sqe.fw","7db957e3d06bfc14998b3cd6eb6e076206446f897bd1224f19b14c365e7d5013"),
+                          ("ath10k/WCN3990/hw1.0/firmware-5.bin","fef6539e0127579536bc977be57a90d018b83f2931fedc3a8870fbe38d6c4127")):
+        content=upstream["lib/firmware/"+part]
+        require(sha(content)==expected,"Unexpected upstream GPU or WLAN file")
+        files[part]=content
+    return files
+
 def source_files(phase,cache=CACHE):
     require(phase in PHASES, "Unknown package phase")
     files={"alpine.tar.gz":pinned("alpine.tar.gz",cache),
@@ -161,10 +171,6 @@ def source_files(phase,cache=CACHE):
         for name in ("configure.sh","vendor.sh","check-firmware.sh","transfer.sh"):
             files["setup/"+name]=BASE/"installer"/name
         files["setup/dock.zip"]=pinned("dock.zip",cache)
-        upstream=boot.upstream_files(cache)
-        for part,expected in (("qcom/a650_sqe.fw","7db957e3d06bfc14998b3cd6eb6e076206446f897bd1224f19b14c365e7d5013"),
-                              ("ath10k/WCN3990/hw1.0/firmware-5.bin","fef6539e0127579536bc977be57a90d018b83f2931fedc3a8870fbe38d6c4127")):
-            content=upstream["lib/firmware/"+part]
-            require(sha(content)==expected,"Unexpected upstream GPU or WLAN file")
+        for part,content in firmware_files(cache).items():
             files["firmware/"+part]=content
     return files

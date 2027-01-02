@@ -13,7 +13,7 @@ import time
 
 def run(*args):
     p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       stdin=subprocess.DEVNULL, text=True, timeout=6)
+                       input="", text=True, timeout=6)
     if p.returncode:
         raise RuntimeError("controller or QRTR command failed")
     return p.stdout
